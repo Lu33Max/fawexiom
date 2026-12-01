@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "fawexiom",
+  "version": "${version}",
+  "name": "Fawexiom",
+  "description": "Client companion for FAWE selection editing.",
+  "authors": ["BTE Germany"],
+  "license": "All-Rights-Reserved",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["de.btegermany.fawexiom.client.FawexiomMod"],
+    "client": ["de.btegermany.fawexiom.client.FawexiomClient"]
+  },
+  "mixins": [
+    { "config": "fawexiom.client.mixins.json", "environment": "client" }
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

@@ -1,0 +1,9 @@
+name: Fawexiom
+version: ${version}
+main: de.btegermany.fawexiom.server.FawexiomPlugin
+api-version: '26.3'
+softdepend: [FastAsyncWorldEdit]
+commands:
+  editmask:
+    description: Sets the FAWE mask used by the active Fawexiom edit session.
+    usage: /editmask [mask expression]

@@ -1,0 +1,47 @@
+# Fawexiom
+
+Fawexiom is a standalone Fabric client mod and Paper/FAWE companion plugin for editing WorldEdit selections. The client owns input, edit dials, transforms, and preview state. The server sends a bounded selection snapshot and remains authoritative when applying a finalized edit.
+
+## Modules
+
+- `client`: Fabric mod for Minecraft 26.3. Reads mouse wheel input directly, manages the local edit controls, and renders the current ghost preview.
+- `server`: Paper plugin. Keeps the existing F-key mode cycling, temporary hotbar and bottom-row replacement, axe mode indicators, click controls, mask command, distance checks, and FAWE edit execution.
+- `common`: Shared wire protocol used by both modules.
+
+The root project is separate from the existing BTEG-Utilities Gradle project, so its client and server modules can be developed and built together without adding Fabric dependencies to the utilities plugin.
+
+## Build
+
+Use JDK 25. From this directory run:
+
+```powershell
+.\gradlew.bat build
+```
+
+Artifacts are written to:
+
+- `client/build/libs/fawexiom-client-<version>.jar`
+- `server/build/libs/fawexiom-server-<version>.jar`
+
+Install the client jar alongside Fabric Loader and Fabric API 26.3. Install the server jar on Paper 26.3 with FAWE available. Both sides must be installed for the selection editor to start.
+
+The legacy selection editor and its `/editmask` registration have been removed from BTEG-Utilities so the companion plugin is the sole owner of these controls and the command.
+
+## Controls
+
+- Hold the WorldEdit wooden axe and press **F** to enter Move mode. For cuboid selections, targeting a block outside the region expands it first; for polygon selections, targeting a point edits the polygon first.
+- Scroll to adjust the active mode along the dominant look axis. The client reads scroll wheel events directly, so scrolling no longer depends on the selected hotbar slot.
+- Press **F** to cycle Move → Copy → Stack → exit. The server temporarily replaces the hotbar and bottom inventory row, keeps the center slot axe selected, and restores the saved items when the session ends.
+- **Right click** applies Move/Stack or places a Copy. Copy stays active so additional copies can be placed. **Left click** abandons the session.
+- **Q** rotates Move/Copy 90 degrees clockwise; **Shift+Q** flips on the dominant look axis.
+- `/editmask <FAWE expression>` applies a temporary mask to edits in the current session; `/editmask` clears it.
+
+## Protocol and safety
+
+The `fawexiom:main` custom payload starts with protocol version 1. The server sends a selection header and chunks of block state strings plus mask inclusion flags. The client calculates edits locally and sends the selected mode, translations, stack counts, and ordered transforms when the player accepts. The server checks selection type, distance, operation size, session mode, and transform limits before applying through FAWE.
+
+Transfers and displayed edit previews are capped at 100,000 blocks. Selection data is sent in 200-block plugin messages to stay below Bukkit's plugin-message size limit. An oversized preview remains adjustable but cannot be committed.
+
+## Preview status
+
+The initial 26.3 client preview is rendered locally with RenderPearl and does not send fake block updates to the server. It currently draws translucent occupied block cells; it does not yet reproduce each block's textured model, lighting, or block-entity rendering. This keeps preview calculation and display client-side, but matching Axiom's full model rendering remains a follow-up before calling the preview visually equivalent.

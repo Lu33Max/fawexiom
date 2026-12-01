@@ -1,0 +1,37 @@
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow'
+}
+
+base {
+    archivesName = 'fawexiom-server'
+}
+
+dependencies {
+    compileOnly 'io.papermc.paper:paper-api:26.3.build.256-stable'
+    compileOnly 'com.fastasyncworldedit:FastAsyncWorldEdit-Bukkit:2.16.3'
+    implementation project(':common')
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('shadowJar') {
+    archiveClassifier = ''
+    relocate 'de.btegermany.fawexiom.protocol', 'de.btegermany.fawexiom.server.shaded.protocol'
+}
+
+tasks.named('build') {
+    dependsOn tasks.named('shadowJar')
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('plugin.yml') { expand version: project.version }
+}
