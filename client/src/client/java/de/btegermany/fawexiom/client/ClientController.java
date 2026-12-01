@@ -1,11 +1,25 @@
 package de.btegermany.fawexiom.client;
 
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import de.btegermany.fawexiom.client.network.WirePayload;
 import de.btegermany.fawexiom.protocol.Wire;
 import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.Component;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.ChatFormatting;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.state.BlockState;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -17,6 +31,8 @@ import java.util.Map;
 /** Local dial state and protocol bridge. No per-scroll movement is sent to the server. */
 public final class ClientController {
     private static boolean active;
+    private static boolean starting;
+    private static int startingSelectedSlot = -1;
     private static int mode = Wire.MOVE;
     private static int[] move = new int[3], copy = new int[3], stack = new int[3];
     private static final List<TransformOp> transforms = new ArrayList<>();
@@ -27,13 +43,35 @@ public final class ClientController {
     private static String maskExpression = "";
     private static double scrollRemainder;
     private static boolean previewTooLarge;
-    private static List<PreviewRenderer.GhostBlock> previewCache = List.of();
+    private static List<PreviewRenderer.PreviewBlock> previewCache = List.of();
 
     private ClientController() { }
 
     public static boolean isActive() { return active; }
     public static int mode() { return mode; }
     public static boolean previewTooLarge() { return previewTooLarge; }
+
+    public static String hudText() {
+        if (!active) return null;
+        int[] values = mode == Wire.MOVE ? move : mode == Wire.COPY ? copy : stack;
+        String modeName = mode == Wire.MOVE ? "MOVE" : mode == Wire.COPY ? "COPY" : "STACK";
+        return modeName + "  |  F: Mode  Ctrl+R: Rotate  Ctrl+F: Flip  |  X: " + values[0]
+                + "  Y: " + values[1] + "  Z: " + values[2];
+    }
+
+    public static boolean onControlChord(int key, int action, int modifiers) {
+        if (!active || Minecraft.getInstance().gui.screen() != null
+                || (modifiers & com.mojang.blaze3d.platform.InputConstants.MOD_CONTROL) == 0) return false;
+        if (key == com.mojang.blaze3d.platform.InputConstants.KEY_R) {
+            if (action == com.mojang.blaze3d.platform.InputConstants.PRESS) onDrop(false);
+            return true;
+        }
+        if (key == com.mojang.blaze3d.platform.InputConstants.KEY_F) {
+            if (action == com.mojang.blaze3d.platform.InputConstants.PRESS) onDrop(true);
+            return true;
+        }
+        return false;
+    }
 
     public static void receive(byte[] bytes) {
         try {
@@ -44,15 +82,26 @@ public final class ClientController {
                     int incomingMode = input.readUnsignedByte();
                     if (incomingMode == 255) reset();
                     else {
-                        active = true;
+                        starting = false;
                         setMode(incomingMode);
+                        saveAndReplaceHotbar(startingSelectedSlot);
+                        startingSelectedSlot = -1;
+                        active = true;
                         requestSelection();
                     }
                 }
                 case Wire.MODE_CHANGED -> setMode(input.readUnsignedByte());
                 case Wire.SELECTION_HEADER -> readHeader(input);
                 case Wire.BLOCKS -> readBlocks(input);
-                case Wire.EDIT_RESULT -> showMessage(input.readBoolean(), input.readUTF());
+                case Wire.EDIT_RESULT -> {
+                    boolean success = input.readBoolean();
+                    String message = input.readUTF();
+                    if (starting && !success) {
+                        starting = false;
+                        startingSelectedSlot = -1;
+                    }
+                    showMessage(success, message);
+                }
                 case Wire.MASK_CHANGED -> maskExpression = input.readUTF();
                 case Wire.REQUEST_COMMIT -> sendCommit();
                 default -> { }
@@ -74,7 +123,7 @@ public final class ClientController {
         for (int i = 0; i < pointCount; i++) points.add(new Point2(input.readInt(), input.readInt()));
         int total = input.readInt();
         if (total < 0 || total > Wire.MAX_SELECTION_BLOCKS) throw new IOException("Invalid selection size");
-        mode = input.readUnsignedByte();
+        input.readUnsignedByte(); // The preview header carries the initial server mode; later mode changes are client-local.
         header = new Header(transferId, world, selectionKind, minimum, maximum, points, total);
         blocks.clear();
         receivedBlocks = 0;
@@ -86,9 +135,15 @@ public final class ClientController {
         if (count > Wire.BLOCKS_PER_PACKET) throw new IOException("Block packet too large");
         for (int i = 0; i < count; i++) {
             Position position = readPosition(input);
-            String state = input.readUTF();
+            String stateString = input.readUTF();
             boolean included = input.readBoolean();
             if (id == transferId) {
+                BlockState state;
+                try {
+                    state = BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, stateString, false).blockState();
+                } catch (CommandSyntaxException exception) {
+                    throw new IOException("Invalid block state in preview: " + stateString, exception);
+                }
                 blocks.put(position, new BlockEntry(position, state, included));
                 receivedBlocks++;
             }
@@ -149,8 +204,79 @@ public final class ClientController {
     }
 
     public static void tick(Minecraft client) {
-        if (!active || client.player == null) return;
-        while (client.options.keyDrop.consumeClick()) onDrop(client.options.keyShift.isDown());
+        if (client.player == null) return;
+        if (!active) {
+            if (!starting && client.options.keySwapOffhand.consumeClick()
+                    && client.gui.screen() == null && client.player.getMainHandItem().is(ItemTags.AXES)) {
+                starting = true;
+                startingSelectedSlot = client.player.getInventory().getSelectedSlot();
+                send(Wire.START_EDIT, output -> { });
+            }
+            return;
+        }
+        while (client.options.keySwapOffhand.consumeClick()) cycleMode();
+        while (client.options.keyDrop.consumeClick()) { /* Suppress dropping the local mode axe. */ }
+        for (var key : client.options.keyHotbarSlots) while (key.consumeClick()) { }
+        while (client.options.keyAttack.consumeClick()) {
+            if (client.gui.screen() == null) cancel();
+        }
+        while (client.options.keyUse.consumeClick()) {
+            if (client.gui.screen() == null) sendCommit();
+        }
+        client.player.getInventory().setSelectedSlot(4);
+    }
+
+    private static void cycleMode() {
+        if (mode == Wire.STACK) {
+            cancel();
+            return;
+        }
+        setMode(mode + 1);
+        saveAndReplaceTools();
+        rebuildPreview();
+    }
+
+    private static ItemStack[] savedHotbar;
+    private static ItemStack[] savedBottomRow;
+    private static int savedSelectedSlot;
+
+    private static void saveAndReplaceHotbar(int selectedSlotOnEntry) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null || savedHotbar != null) return;
+        savedHotbar = new ItemStack[9];
+        savedBottomRow = new ItemStack[9];
+        savedSelectedSlot = selectedSlotOnEntry >= 0 ? selectedSlotOnEntry : player.getInventory().getSelectedSlot();
+        for (int i = 0; i < 9; i++) {
+            savedHotbar[i] = player.getInventory().getItem(i).copy();
+            savedBottomRow[i] = player.getInventory().getItem(i + 27).copy();
+            player.getInventory().setItem(i, ItemStack.EMPTY);
+            player.getInventory().setItem(i + 27, ItemStack.EMPTY);
+        }
+        saveAndReplaceTools();
+    }
+
+    private static void saveAndReplaceTools() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null) return;
+        ItemStack modeAxe = new ItemStack(switch (mode) {
+            case Wire.MOVE -> Items.IRON_AXE;
+            case Wire.COPY -> Items.GOLDEN_AXE;
+            default -> Items.DIAMOND_AXE;
+        });
+        String name = switch (mode) {
+            case Wire.MOVE -> "Move";
+            case Wire.COPY -> "Copy";
+            default -> "Stack";
+        };
+        ChatFormatting color = switch (mode) {
+            case Wire.MOVE -> ChatFormatting.YELLOW;
+            case Wire.COPY -> ChatFormatting.GOLD;
+            default -> ChatFormatting.AQUA;
+        };
+        modeAxe.set(DataComponents.CUSTOM_NAME, Component.literal(name).withStyle(color));
+        player.getInventory().setItem(4, modeAxe);
+        player.getInventory().setItem(31, modeAxe.copy());
+        player.getInventory().setSelectedSlot(4);
     }
 
     public static void cancel() {
@@ -159,13 +285,13 @@ public final class ClientController {
         reset();
     }
 
-    public static List<PreviewRenderer.GhostBlock> previewBlocks() {
+    public static List<PreviewRenderer.PreviewBlock> previewBlocks() {
         return previewCache;
     }
 
-    private static List<PreviewRenderer.GhostBlock> calculatePreviewBlocks() {
+    private static List<PreviewRenderer.PreviewBlock> calculatePreviewBlocks() {
         if (!active || header == null || previewTooLarge || receivedBlocks < header.totalBlocks) return List.of();
-        List<PreviewRenderer.GhostBlock> result = new ArrayList<>();
+        List<PreviewRenderer.PreviewBlock> result = new ArrayList<>();
         int[] offset = mode == Wire.MOVE ? move : mode == Wire.COPY ? copy : new int[3];
         if (mode == Wire.COPY && allZero(offset)) return result;
 
@@ -184,8 +310,31 @@ public final class ClientController {
                 if (!block.included) continue;
                 Position transformed = mode == Wire.MOVE || mode == Wire.COPY
                         ? transform(block.position, header, transforms) : block.position;
-                result.add(new PreviewRenderer.GhostBlock(transformed.x + offset[0] + dx,
-                        transformed.y + offset[1] + dy, transformed.z + offset[2] + dz));
+                BlockState transformedState = block.state;
+                if (mode == Wire.MOVE || mode == Wire.COPY) {
+                    for (TransformOp operation : transforms) {
+                        if (operation.rotation) transformedState = transformedState.rotate(Rotation.CLOCKWISE_90);
+                        else if (operation.axis == 0) transformedState = transformedState.mirror(Mirror.FRONT_BACK);
+                        else if (operation.axis == 2) transformedState = transformedState.mirror(Mirror.LEFT_RIGHT);
+                        else if (operation.axis == 1) {
+                            if (transformedState.hasProperty(BlockStateProperties.HALF)) {
+                                Half half = transformedState.getValue(BlockStateProperties.HALF);
+                                if (half == Half.TOP || half == Half.BOTTOM) {
+                                    transformedState = transformedState.setValue(BlockStateProperties.HALF,
+                                            half == Half.TOP ? Half.BOTTOM : Half.TOP);
+                                }
+                            }
+                            if (transformedState.hasProperty(BlockStateProperties.FACING)) {
+                                Direction facing = transformedState.getValue(BlockStateProperties.FACING);
+                                if (facing.getAxis() == Direction.Axis.Y) {
+                                    transformedState = transformedState.setValue(BlockStateProperties.FACING, facing.getOpposite());
+                                }
+                            }
+                        }
+                    }
+                }
+                result.add(new PreviewRenderer.PreviewBlock(transformed.x + offset[0] + dx,
+                        transformed.y + offset[1] + dy, transformed.z + offset[2] + dz, transformedState));
             }
         }
         previewTooLarge = false;
@@ -261,7 +410,10 @@ public final class ClientController {
     }
 
     private static void reset() {
+        restoreHotbar();
         active = false;
+        starting = false;
+        startingSelectedSlot = -1;
         header = null;
         blocks.clear();
         transforms.clear();
@@ -272,9 +424,22 @@ public final class ClientController {
         previewCache = List.of();
     }
 
+    private static void restoreHotbar() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player != null && savedHotbar != null) {
+            for (int i = 0; i < 9; i++) {
+                player.getInventory().setItem(i, savedHotbar[i]);
+                player.getInventory().setItem(i + 27, savedBottomRow[i]);
+            }
+            player.getInventory().setSelectedSlot(savedSelectedSlot);
+        }
+        savedHotbar = null;
+        savedBottomRow = null;
+    }
+
     private record Position(int x, int y, int z) { }
     private record Point2(int x, int z) { }
-    private record BlockEntry(Position position, String state, boolean included) { }
+    private record BlockEntry(Position position, BlockState state, boolean included) { }
     private record Header(long id, String world, int kind, Position minimum, Position maximum,
                          List<Point2> points, int totalBlocks) { }
     private record TransformOp(boolean rotation, int axis) { }

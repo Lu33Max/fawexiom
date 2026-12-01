@@ -14,6 +14,7 @@ public final class Wire {
     public static final int REQUEST_SELECTION = 1;
     public static final int COMMIT = 2;
     public static final int CANCEL = 3;
+    public static final int START_EDIT = 4;
 
     public static final int SESSION_STARTED = 16;
     public static final int MODE_CHANGED = 17;
