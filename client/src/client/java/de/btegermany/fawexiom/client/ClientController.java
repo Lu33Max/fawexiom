@@ -141,6 +141,7 @@ public final class ClientController {
         try {
             DataInputStream input = Wire.reader(bytes);
             int type = input.readUnsignedByte();
+            boolean previewChanged = true;
             switch (type) {
                 case Wire.SESSION_STARTED -> {
                     int incomingMode = input.readUnsignedByte();
@@ -157,6 +158,7 @@ public final class ClientController {
                 case Wire.SELECTION_HEADER -> readHeader(input);
                 case Wire.BLOCKS -> readBlocks(input);
                 case Wire.EDIT_RESULT -> {
+                    previewChanged = false;
                     boolean success = input.readBoolean();
                     String message = input.readUTF();
                     if (starting && !success) {
@@ -164,11 +166,17 @@ public final class ClientController {
                     }
                     showMessage(success, message);
                 }
-                case Wire.MASK_CHANGED -> maskExpression = input.readUTF();
-                case Wire.REQUEST_COMMIT -> sendCommit();
-                default -> { }
+                case Wire.MASK_CHANGED -> {
+                    maskExpression = input.readUTF();
+                    previewChanged = false;
+                }
+                case Wire.REQUEST_COMMIT -> {
+                    sendCommit();
+                    previewChanged = false;
+                }
+                default -> previewChanged = false;
             }
-            rebuildPreview();
+            if (previewChanged) rebuildPreview();
         } catch (IOException | RuntimeException exception) {
             Minecraft.getInstance().execute(() -> showMessage(false, "Fawexiom packet error: " + exception.getMessage()));
         }
@@ -288,7 +296,6 @@ public final class ClientController {
 
     private static void cycleSlot(int direction) {
         activeSlot = Math.floorMod(activeSlot + direction, 3);
-        rebuildPreview();
     }
 
     private static void onRightClick() {

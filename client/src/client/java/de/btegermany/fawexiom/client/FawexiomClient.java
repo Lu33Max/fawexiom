@@ -3,6 +3,7 @@ package de.btegermany.fawexiom.client;
 import de.btegermany.fawexiom.client.network.WirePayload;
 import de.btegermany.fawexiom.protocol.Wire;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -20,7 +21,14 @@ public final class FawexiomClient implements ClientModInitializer {
     public void onInitializeClient() {
         ClientPlayNetworking.registerGlobalReceiver(WirePayload.TYPE,
                 (payload, context) -> ClientController.receive(payload.data()));
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ClientController.disconnected());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            ClientController.disconnected();
+            PreviewRenderer.clear();
+        });
+        ClientChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> {
+            var pos = chunk.getPos();
+            PreviewRenderer.invalidateBiomeChunk(level, pos.x(), pos.z());
+        });
         ClientTickEvents.START_CLIENT_TICK.register(ClientController::tick);
         LevelRenderEvents.COLLECT_SUBMITS.register(PreviewRenderer::collect);
         HudElementRegistry.replaceElement(VanillaHudElements.HOTBAR, vanilla -> (graphics, delta) -> {
