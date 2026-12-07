@@ -4,6 +4,8 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import de.btegermany.fawexiom.client.network.WirePayload;
 import de.btegermany.fawexiom.protocol.Wire;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.core.BlockPos;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -46,6 +48,18 @@ public final class ClientController {
     private static double scrollRemainder;
     private static boolean previewTooLarge;
     private static List<PreviewRenderer.PreviewBlock> previewCache = List.of();
+
+    public static KeyMapping clipboardKey;
+    private static boolean clipboardEnabled;
+    private static long clipboardTransferId = -1;
+    private static int clipboardExpected;
+    private static List<Position> clipboardPendingPositions = new ArrayList<>();
+    private static List<BlockState> clipboardPendingStates = new ArrayList<>();
+    private static List<Position> clipboardPositions = List.of();
+    private static List<BlockState> clipboardStates = List.of();
+    private static boolean clipboardDirty;
+    private static BlockPos clipboardBase;
+    private static List<PreviewRenderer.PreviewBlock> clipboardCache = List.of();
 
     private ClientController() { }
 
@@ -174,6 +188,14 @@ public final class ClientController {
                     sendCommit();
                     previewChanged = false;
                 }
+                case Wire.CLIPBOARD_HEADER -> {
+                    previewChanged = false;
+                    readClipboardHeader(input);
+                }
+                case Wire.CLIPBOARD_BLOCKS -> {
+                    previewChanged = false;
+                    readClipboardBlocks(input);
+                }
                 default -> previewChanged = false;
             }
             if (previewChanged) rebuildPreview();
@@ -218,6 +240,102 @@ public final class ClientController {
                 receivedBlocks++;
             }
         }
+    }
+
+    private static void readClipboardHeader(DataInputStream input) throws IOException {
+        long id = input.readLong();
+        int total = input.readInt();
+        if (!clipboardEnabled) return;
+        clipboardTransferId = id;
+        clipboardPendingPositions = new ArrayList<>();
+        clipboardPendingStates = new ArrayList<>();
+        if (total < 0) {
+            clipboardExpected = 0;
+            Minecraft.getInstance().execute(() -> showMessage(false, "Clipboard is too large to preview."));
+            finishClipboard();
+        } else if (total > Wire.MAX_SELECTION_BLOCKS) {
+            throw new IOException("Invalid clipboard size");
+        } else {
+            clipboardExpected = total;
+            if (total == 0) finishClipboard();
+        }
+    }
+
+    private static void readClipboardBlocks(DataInputStream input) throws IOException {
+        long id = input.readLong();
+        int count = input.readUnsignedShort();
+        if (count > Wire.BLOCKS_PER_PACKET) throw new IOException("Block packet too large");
+        boolean current = clipboardEnabled && id == clipboardTransferId;
+        for (int i = 0; i < count; i++) {
+            Position position = readPosition(input);
+            String stateString = input.readUTF();
+            if (!current) continue;
+            try {
+                BlockState state = BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, stateString, false).blockState();
+                clipboardPendingPositions.add(position);
+                clipboardPendingStates.add(state);
+            } catch (CommandSyntaxException exception) {
+                throw new IOException("Invalid block state in clipboard: " + stateString, exception);
+            }
+        }
+        if (current && clipboardPendingPositions.size() >= clipboardExpected) finishClipboard();
+    }
+
+    private static void finishClipboard() {
+        clipboardPositions = clipboardPendingPositions;
+        clipboardStates = clipboardPendingStates;
+        clipboardDirty = true;
+    }
+
+    private static void toggleClipboardPreview() {
+        if (clipboardEnabled) {
+            clipboardEnabled = false;
+            clearClipboard();
+            send(Wire.CLIPBOARD_PREVIEW, output -> output.writeBoolean(false));
+            showMessage(true, "Clipboard preview: OFF");
+        } else if (ClientPlayNetworking.canSend(WirePayload.TYPE)) {
+            clipboardEnabled = true;
+            send(Wire.CLIPBOARD_PREVIEW, output -> output.writeBoolean(true));
+            showMessage(true, "Clipboard preview: ON");
+        } else {
+            showMessage(false, "Fawexiom is not available on this server.");
+        }
+    }
+
+    private static void clearClipboard() {
+        clipboardTransferId = -1;
+        clipboardExpected = 0;
+        clipboardPendingPositions = new ArrayList<>();
+        clipboardPendingStates = new ArrayList<>();
+        clipboardPositions = List.of();
+        clipboardStates = List.of();
+        clipboardBase = null;
+        clipboardDirty = false;
+        clipboardCache = List.of();
+    }
+
+    private static void updateClipboardPreview(Minecraft client) {
+        if (clipboardKey != null) {
+            while (clipboardKey.consumeClick()) {
+                if (client.gui.screen() == null) toggleClipboardPreview();
+            }
+        }
+        if (!clipboardEnabled) return;
+        BlockPos base = client.player.blockPosition();
+        if (!clipboardDirty && base.equals(clipboardBase)) return;
+        clipboardBase = base;
+        clipboardDirty = false;
+        List<PreviewRenderer.PreviewBlock> result = new ArrayList<>(clipboardPositions.size());
+        for (int i = 0; i < clipboardPositions.size(); i++) {
+            Position relative = clipboardPositions.get(i);
+            result.add(new PreviewRenderer.PreviewBlock(base.getX() + relative.x, base.getY() + relative.y,
+                    base.getZ() + relative.z, clipboardStates.get(i)));
+        }
+        clipboardCache = result;
+    }
+
+    public static boolean hasPreview() {
+        return active || !clipboardCache.isEmpty();
     }
 
     private static Position readPosition(DataInputStream input) throws IOException {
@@ -275,6 +393,7 @@ public final class ClientController {
 
     public static void tick(Minecraft client) {
         if (client.player == null) return;
+        updateClipboardPreview(client);
         if (!active) {
             if (!starting && client.options.keySwapOffhand.consumeClick()
                     && client.gui.screen() == null && client.player.getMainHandItem().is(ItemTags.AXES)) {
@@ -330,10 +449,12 @@ public final class ClientController {
 
     public static void disconnected() {
         reset();
+        clipboardEnabled = false;
+        clearClipboard();
     }
 
     public static List<PreviewRenderer.PreviewBlock> previewBlocks() {
-        return previewCache;
+        return active ? previewCache : clipboardCache;
     }
 
     public static List<PreviewRenderer.OutlineSegment> previewPolygonOutline() {

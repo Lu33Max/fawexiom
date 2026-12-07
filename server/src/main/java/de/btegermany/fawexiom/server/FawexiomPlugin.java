@@ -1,6 +1,12 @@
 package de.btegermany.fawexiom.server;
 
 import com.sk89q.worldedit.LocalSession;
+import com.sk89q.worldedit.EmptyClipboardException;
+import com.sk89q.worldedit.extent.clipboard.Clipboard;
+import com.sk89q.worldedit.extent.transform.BlockTransformExtent;
+import com.sk89q.worldedit.math.Vector3;
+import com.sk89q.worldedit.math.transform.Transform;
+import com.sk89q.worldedit.session.ClipboardHolder;
 import com.sk89q.worldedit.WorldEdit;
 import com.sk89q.worldedit.bukkit.BukkitAdapter;
 import com.sk89q.worldedit.extension.input.ParserContext;
@@ -49,9 +55,12 @@ import java.util.UUID;
 public final class FawexiomPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
     private static final String CHANNEL = Wire.CHANNEL;
     private static final double MAX_EDIT_DISTANCE = 256.0;
+    private static final long MAX_CLIPBOARD_SCAN_VOLUME = 4_000_000L;
     private final Map<UUID, EditSession> sessions = new HashMap<>();
     private final PluginMessageListener incomingListener = this::onPayload;
     private int nextTransferId;
+    private final Map<UUID, ClipboardPreview> clipboardPreviews = new HashMap<>();
+    private BukkitTask clipboardPoll;
 
     @Override
     public void onEnable() {
@@ -60,10 +69,13 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         Bukkit.getPluginManager().registerEvents(this, this);
         getCommand("editmask").setExecutor(this);
         getCommand("editmask").setTabCompleter(this);
+        clipboardPoll = Bukkit.getScheduler().runTaskTimer(this, this::pollClipboards, 5L, 5L);
     }
 
     @Override
     public void onDisable() {
+        if (clipboardPoll != null) clipboardPoll.cancel();
+        clipboardPreviews.clear();
         for (Map.Entry<UUID, EditSession> entry : new ArrayList<>(sessions.entrySet())) {
             Player player = Bukkit.getPlayer(entry.getKey());
             if (player != null) stopSession(player, entry.getValue());
@@ -100,6 +112,7 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
+        clipboardPreviews.remove(event.getPlayer().getUniqueId());
         EditSession state = sessions.get(event.getPlayer().getUniqueId());
         if (state != null) stopSession(event.getPlayer(), state);
     }
@@ -133,6 +146,14 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
                 stopSession(player, state);
             } else if (type == Wire.COMMIT && state != null) {
                 applyCommit(player, state, input);
+            } else if (type == Wire.CLIPBOARD_PREVIEW) {
+                if (input.readBoolean()) {
+                    ClipboardPreview preview = new ClipboardPreview();
+                    clipboardPreviews.put(player.getUniqueId(), preview);
+                    sendClipboard(player, preview);
+                } else {
+                    clipboardPreviews.remove(player.getUniqueId());
+                }
             }
         } catch (IOException | RuntimeException exception) {
             getLogger().warning("Rejected malformed Fawexiom payload from " + player.getName() + ": " + exception.getMessage());
@@ -185,6 +206,88 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         }
         if (!chunk.isEmpty()) sendBlockChunk(player, transferId, chunk);
         sendMask(player, state.maskExpression);
+    }
+
+    private void pollClipboards() {
+        for (Map.Entry<UUID, ClipboardPreview> entry : new ArrayList<>(clipboardPreviews.entrySet())) {
+            Player player = Bukkit.getPlayer(entry.getKey());
+            if (player == null) clipboardPreviews.remove(entry.getKey());
+            else sendClipboard(player, entry.getValue());
+        }
+    }
+
+    /** Sends the transformed clipboard, relative to the paste position, if it changed since the last send. */
+    private void sendClipboard(Player player, ClipboardPreview preview) {
+        ClipboardHolder holder = null;
+        try {
+            holder = getLocalSession(player).getClipboard();
+        } catch (EmptyClipboardException ignored) { }
+        Clipboard clipboard = holder == null ? null : holder.getClipboard();
+        List<Vector3> signature = new ArrayList<>();
+        if (holder != null) {
+            Transform transform = holder.getTransform();
+            for (Vector3 probe : List.of(Vector3.ZERO, Vector3.UNIT_X, Vector3.UNIT_Y, Vector3.UNIT_Z)) {
+                signature.add(transform.apply(probe));
+            }
+        }
+        if (clipboard == preview.clipboard && signature.equals(preview.signature)) return;
+        preview.clipboard = clipboard;
+        preview.signature = signature;
+
+        List<BlockRecord> records = new ArrayList<>();
+        boolean tooLarge = false;
+        try {
+            if (clipboard != null) tooLarge = !collectClipboard(clipboard, holder.getTransform(), records);
+        } catch (RuntimeException exception) {
+            getLogger().warning("Could not read clipboard of " + player.getName() + ": " + exception.getMessage());
+            records.clear();
+        }
+        long transferId = ++nextTransferId;
+        int total = tooLarge ? -1 : records.size();
+        send(player, Wire.CLIPBOARD_HEADER, output -> {
+            output.writeLong(transferId);
+            output.writeInt(total);
+        });
+        for (int start = 0; start < records.size(); start += Wire.BLOCKS_PER_PACKET) {
+            List<BlockRecord> chunk = records.subList(start, Math.min(records.size(), start + Wire.BLOCKS_PER_PACKET));
+            send(player, Wire.CLIPBOARD_BLOCKS, output -> {
+                output.writeLong(transferId);
+                output.writeShort(chunk.size());
+                for (BlockRecord record : chunk) {
+                    writeVector(output, record.position);
+                    output.writeUTF(record.state);
+                }
+            });
+        }
+    }
+
+    /** Returns false when the transformed clipboard is too large to preview. */
+    private boolean collectClipboard(Clipboard clipboard, Transform transform, List<BlockRecord> records) {
+        Region region = clipboard.getRegion();
+        BlockVector3 origin = clipboard.getOrigin();
+        BlockVector3 min = region.getMinimumPoint().subtract(origin), max = region.getMaximumPoint().subtract(origin);
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (int x : new int[]{min.x(), max.x()}) for (int y : new int[]{min.y(), max.y()}) for (int z : new int[]{min.z(), max.z()}) {
+            Vector3 corner = transform.apply(Vector3.at(x, y, z));
+            minX = Math.min(minX, (int) Math.round(corner.x())); maxX = Math.max(maxX, (int) Math.round(corner.x()));
+            minY = Math.min(minY, (int) Math.round(corner.y())); maxY = Math.max(maxY, (int) Math.round(corner.y()));
+            minZ = Math.min(minZ, (int) Math.round(corner.z())); maxZ = Math.max(maxZ, (int) Math.round(corner.z()));
+        }
+        long volume = (long) (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
+        if (volume > MAX_CLIPBOARD_SCAN_VOLUME) return false;
+        Transform inverse = transform.inverse();
+        for (int x = minX; x <= maxX; x++) for (int y = minY; y <= maxY; y++) for (int z = minZ; z <= maxZ; z++) {
+            Vector3 source = inverse.apply(Vector3.at(x, y, z));
+            BlockVector3 position = BlockVector3.at((int) Math.round(source.x()), (int) Math.round(source.y()),
+                    (int) Math.round(source.z())).add(origin);
+            if (!region.contains(position)) continue;
+            var block = BlockTransformExtent.transform(clipboard.getBlock(position), transform);
+            if (block.getBlockType().getMaterial().isAir()) continue;
+            if (records.size() >= Wire.MAX_SELECTION_BLOCKS) return false;
+            records.add(new BlockRecord(BlockVector3.at(x, y, z), block.getAsString(), true));
+        }
+        return true;
     }
 
     private void sendBlockChunk(Player player, long transferId, List<BlockRecord> records) {
@@ -519,6 +622,11 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
 
     private record TransformOp(boolean rotation, int axis) { }
     private record BlockRecord(BlockVector3 position, String state, boolean included) { }
+
+    private static final class ClipboardPreview {
+        private Clipboard clipboard;
+        private List<Vector3> signature;
+    }
 
     private static final class EditSession {
         private final LocalSession localSession;

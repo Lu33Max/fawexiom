@@ -16,6 +16,6 @@ public abstract class LevelRendererOutlineMixin {
             target = "Lnet/minecraft/client/renderer/LevelRenderer;currentFrameRendersEntityOutline:Z",
             opcode = org.objectweb.asm.Opcodes.PUTFIELD, shift = At.Shift.AFTER))
     private void fawexiom$enablePreviewOutline(CallbackInfo ci) {
-        if (ClientController.isActive()) currentFrameRendersEntityOutline = true;
+        if (ClientController.hasPreview()) currentFrameRendersEntityOutline = true;
     }
 }

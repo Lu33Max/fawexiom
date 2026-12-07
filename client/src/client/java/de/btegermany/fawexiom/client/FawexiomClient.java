@@ -11,6 +11,9 @@ import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.KeyMapping;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.resources.Identifier;
 
 import java.io.DataInputStream;
@@ -19,6 +22,9 @@ import java.io.IOException;
 public final class FawexiomClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
+        ClientController.clipboardKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.fawexiom.clipboard_preview", InputConstants.Type.KEYBOARD, InputConstants.KEY_U,
+                KeyMapping.Category.MISC));
         ClientPlayNetworking.registerGlobalReceiver(WirePayload.TYPE,
                 (payload, context) -> ClientController.receive(payload.data()));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {

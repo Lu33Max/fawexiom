@@ -15,6 +15,8 @@ public final class Wire {
     public static final int COMMIT = 2;
     public static final int CANCEL = 3;
     public static final int START_EDIT = 4;
+    /** Followed by a boolean: whether the clipboard preview is enabled. */
+    public static final int CLIPBOARD_PREVIEW = 5;
 
     public static final int SESSION_STARTED = 16;
     public static final int MODE_CHANGED = 17;
@@ -23,6 +25,10 @@ public final class Wire {
     public static final int EDIT_RESULT = 20;
     public static final int MASK_CHANGED = 21;
     public static final int REQUEST_COMMIT = 22;
+    /** long id, int total (-1 = too large), blocks follow in CLIPBOARD_BLOCKS packets. */
+    public static final int CLIPBOARD_HEADER = 23;
+    /** long id, short count, then count x (int x, int y, int z relative to the paste position, UTF block state). */
+    public static final int CLIPBOARD_BLOCKS = 24;
 
     public static final int MOVE = 0;
     public static final int COPY = 1;
