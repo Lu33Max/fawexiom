@@ -3,11 +3,8 @@ package de.btegermany.fawexiom.server;
 import com.sk89q.worldedit.LocalSession;
 import com.sk89q.worldedit.WorldEdit;
 import com.sk89q.worldedit.bukkit.BukkitAdapter;
-import com.sk89q.worldedit.extent.clipboard.BlockArrayClipboard;
 import com.sk89q.worldedit.extension.input.ParserContext;
 import com.sk89q.worldedit.function.mask.Mask;
-import com.sk89q.worldedit.function.operation.ForwardExtentCopy;
-import com.sk89q.worldedit.function.operation.Operations;
 import com.sk89q.worldedit.math.BlockVector2;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.regions.CuboidRegion;
@@ -16,7 +13,6 @@ import com.sk89q.worldedit.regions.Region;
 import com.sk89q.worldedit.regions.RegionSelector;
 import com.sk89q.worldedit.regions.selector.CuboidRegionSelector;
 import com.sk89q.worldedit.regions.selector.Polygonal2DRegionSelector;
-import com.sk89q.worldedit.session.ClipboardHolder;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldedit.world.block.BlockTypes;
 import de.btegermany.fawexiom.protocol.Wire;
@@ -225,6 +221,8 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
             else if (kind == Wire.FLIP_AXIS && axis >= 0 && axis <= 2) transforms.add(new TransformOp(false, axis));
             else throw new IOException("Invalid transform operation");
         }
+        boolean copyAir = input.readBoolean();
+        boolean keepExisting = input.readBoolean();
 
         Region selection = currentSelection(state.localSession);
         if (!(selection instanceof CuboidRegion) && !(selection instanceof Polygonal2DRegion)) {
@@ -249,37 +247,38 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
                 case COPY -> BlockVector3.at(copy[0], copy[1], copy[2]);
                 case STACK -> BlockVector3.ZERO;
             };
-            if (mode == Mode.COPY && (offset.equals(BlockVector3.ZERO) || state.acceptedCopies.contains(offset))) {
+            if (mode == Mode.COPY && ((offset.equals(BlockVector3.ZERO) && transforms.isEmpty())
+                    || state.acceptedCopies.contains(offset))) {
                 sendResult(player, false, "No new copy at this offset; scroll to place another copy.");
                 return;
             }
 
             var editSession = state.localSession.createEditSession(BukkitAdapter.adapt(player));
             try (editSession) {
-                BlockArrayClipboard clipboard = createClipboard(source, state.mask);
                 if (mode == Mode.MOVE) {
-                    if (!transforms.isEmpty()) {
+                    if (!transforms.isEmpty() || !offset.equals(BlockVector3.ZERO)) {
                         Map<BlockVector3, BlockData> sourceBlocks = captureBlocks(source, state.mask);
                         clearSource(editSession, source, state.mask);
+                        java.util.Set<BlockVector3> clearedSources = sourceBlocks.keySet();
                         for (Map.Entry<BlockVector3, BlockData> block : sourceBlocks.entrySet()) {
-                            BlockVector3 target = transformPosition(block.getKey(), source, transforms).add(offset);
-                            editSession.setBlock(target, BukkitAdapter.adapt(transformBlockData(block.getValue(), transforms)));
+                            BlockVector3 target = (transforms.isEmpty() ? block.getKey()
+                                    : transformPosition(block.getKey(), source, transforms)).add(offset);
+                            BlockData transformed = transforms.isEmpty() ? block.getValue()
+                                    : transformBlockData(block.getValue(), transforms);
+                            placeBlock(editSession, target, transformed, copyAir, keepExisting, clearedSources);
                         }
-                    } else if (!offset.equals(BlockVector3.ZERO)) {
-                        clearSource(editSession, source, state.mask);
-                        pasteAt(editSession, clipboard, source.getMinimumPoint().add(offset), state.mask != null);
                     }
                 } else if (mode == Mode.COPY) {
-                    if (transforms.isEmpty()) {
-                        pasteAt(editSession, clipboard, source.getMinimumPoint().add(offset), state.mask != null);
-                    } else {
-                        for (Map.Entry<BlockVector3, BlockData> block : captureBlocks(source, state.mask).entrySet()) {
-                            BlockVector3 target = transformPosition(block.getKey(), source, transforms).add(offset);
-                            editSession.setBlock(target, BukkitAdapter.adapt(transformBlockData(block.getValue(), transforms)));
-                        }
+                    for (Map.Entry<BlockVector3, BlockData> block : captureBlocks(source, state.mask).entrySet()) {
+                        BlockVector3 target = (transforms.isEmpty() ? block.getKey()
+                                : transformPosition(block.getKey(), source, transforms)).add(offset);
+                        BlockData transformed = transforms.isEmpty() ? block.getValue()
+                                : transformBlockData(block.getValue(), transforms);
+                        placeBlock(editSession, target, transformed, copyAir, keepExisting, java.util.Set.of());
                     }
                 } else {
                     BlockVector3 dimensions = source.getDimensions();
+                    Map<BlockVector3, BlockData> sourceBlocks = captureBlocks(source, state.mask);
                     List<Integer> xOffsets = stackOffsets(stack[0], dimensions.x());
                     List<Integer> yOffsets = stackOffsets(stack[1], dimensions.y());
                     List<Integer> zOffsets = stackOffsets(stack[2], dimensions.z());
@@ -290,7 +289,10 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
                     }
                     for (int x : xOffsets) for (int y : yOffsets) for (int z : zOffsets) {
                         if (x == 0 && y == 0 && z == 0) continue;
-                        pasteAt(editSession, clipboard, source.getMinimumPoint().add(x, y, z), state.mask != null);
+                        for (Map.Entry<BlockVector3, BlockData> block : sourceBlocks.entrySet()) {
+                            BlockVector3 target = block.getKey().add(x, y, z);
+                            placeBlock(editSession, target, block.getValue(), copyAir, keepExisting, java.util.Set.of());
+                        }
                     }
                 }
             }
@@ -337,6 +339,14 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         return result;
     }
 
+    private void placeBlock(com.sk89q.worldedit.EditSession editSession, BlockVector3 target, BlockData data,
+                            boolean copyAir, boolean keepExisting, java.util.Set<BlockVector3> clearedSources) throws Exception {
+        if (!copyAir && data.getMaterial().isAir()) return;
+        if (keepExisting && !clearedSources.contains(target)
+                && !editSession.getBlock(target).getBlockType().getMaterial().isAir()) return;
+        editSession.setBlock(target, BukkitAdapter.adapt(data));
+    }
+
     private BlockVector3 transformPosition(BlockVector3 original, Region region, List<TransformOp> operations) {
         int x = original.x(), y = original.y(), z = original.z();
         int sumX = region.getMinimumPoint().x() + region.getMaximumPoint().x();
@@ -374,22 +384,6 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
             }
         }
         return result;
-    }
-
-    private BlockArrayClipboard createClipboard(Region region, Mask mask) {
-        BlockArrayClipboard clipboard = new BlockArrayClipboard(region);
-        clipboard.setOrigin(region.getMinimumPoint());
-        ForwardExtentCopy copy = new ForwardExtentCopy(region.getWorld(), region, region.getMinimumPoint(), clipboard, region.getMinimumPoint());
-        copy.setCopyingEntities(false);
-        if (mask != null) copy.setSourceMask(mask);
-        Operations.complete(copy);
-        return clipboard;
-    }
-
-    private void pasteAt(com.sk89q.worldedit.EditSession editSession, BlockArrayClipboard clipboard,
-                         BlockVector3 destination, boolean ignoreAir) throws Exception {
-        Operations.complete(new ClipboardHolder(clipboard).createPaste(editSession).to(destination)
-                .ignoreAirBlocks(ignoreAir).build());
     }
 
     private List<Integer> stackOffsets(int count, int dimension) {

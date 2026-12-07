@@ -13,5 +13,7 @@ abstract class KeyboardHandlerMixin {
     @Inject(method = "keyPress", at = @At("HEAD"), cancellable = true)
     private void fawexiom$handleControlChords(long window, int action, KeyEvent event, CallbackInfo callback) {
         if (ClientController.onControlChord(event.key(), action, event.modifiers())) callback.cancel();
+        else if (ClientController.onModeKey(event.key(), action)) callback.cancel();
+        else if (ClientController.onCycleKey(event.key(), action)) callback.cancel();
     }
 }

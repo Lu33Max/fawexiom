@@ -32,8 +32,10 @@ import java.util.Map;
 public final class ClientController {
     private static boolean active;
     private static boolean starting;
-    private static int startingSelectedSlot = -1;
     private static int mode = Wire.MOVE;
+    private static int activeSlot;
+    private static boolean copyAir;
+    private static boolean keepExisting;
     private static int[] move = new int[3], copy = new int[3], stack = new int[3];
     private static final List<TransformOp> transforms = new ArrayList<>();
     private static final Map<Position, BlockEntry> blocks = new HashMap<>();
@@ -50,13 +52,49 @@ public final class ClientController {
     public static boolean isActive() { return active; }
     public static int mode() { return mode; }
     public static boolean previewTooLarge() { return previewTooLarge; }
+    public static boolean copyAirEnabled() { return copyAir; }
+    public static boolean keepExistingEnabled() { return keepExisting; }
+    public static int activeHudSlot() { return activeSlot; }
+
+    public static ItemStack hudItem(int index) {
+        return switch (index) {
+            case 0 -> namedItem(switch (mode) {
+                case Wire.MOVE -> Items.IRON_AXE;
+                case Wire.COPY -> Items.GOLDEN_AXE;
+                default -> Items.DIAMOND_AXE;
+            }, switch (mode) {
+                case Wire.MOVE -> "Move";
+                case Wire.COPY -> "Copy";
+                default -> "Stack";
+            }, switch (mode) {
+                case Wire.MOVE -> ChatFormatting.YELLOW;
+                case Wire.COPY -> ChatFormatting.GOLD;
+                default -> ChatFormatting.AQUA;
+            });
+            case 1 -> namedItem(Items.BARRIER, "Copy Air: " + (copyAir ? "ON" : "OFF"), copyAir ? ChatFormatting.GREEN : ChatFormatting.GRAY);
+            case 2 -> namedItem(Items.GRASS_BLOCK, "Keep Existing: " + (keepExisting ? "ON" : "OFF"), keepExisting ? ChatFormatting.GREEN : ChatFormatting.GRAY);
+            default -> ItemStack.EMPTY;
+        };
+    }
+
+    public static ItemStack heldModeAxe() {
+        return hudItem(0);
+    }
 
     public static String hudText() {
         if (!active) return null;
         int[] values = mode == Wire.MOVE ? move : mode == Wire.COPY ? copy : stack;
-        String modeName = mode == Wire.MOVE ? "MOVE" : mode == Wire.COPY ? "COPY" : "STACK";
-        return modeName + "  |  F: Mode  Ctrl+R: Rotate  Ctrl+F: Flip  |  X: " + values[0]
-                + "  Y: " + values[1] + "  Z: " + values[2];
+        return "F: Mode  Q/E: Cycle  Right-click: Submit/Toggle  Left-click: Exit  Ctrl+R: Rotate  Ctrl+F: Flip"
+                + "  |  X: " + values[0] + "  Y: " + values[1] + "  Z: " + values[2];
+    }
+
+    public static String selectedHudText() {
+        if (!active) return "";
+        return switch (activeSlot) {
+            case 1 -> "Copy Air: " + (copyAir ? "ON" : "OFF");
+            case 2 -> "Keep Existing: " + (keepExisting ? "ON" : "OFF");
+            default -> mode == Wire.MOVE ? "MOVE" : mode == Wire.COPY ? "COPY" : "STACK";
+        };
     }
 
     public static boolean onControlChord(int key, int action, int modifiers) {
@@ -73,6 +111,32 @@ public final class ClientController {
         return false;
     }
 
+    public static boolean onCycleKey(int key, int action) {
+        if (!active || Minecraft.getInstance().gui.screen() != null
+                || (key != com.mojang.blaze3d.platform.InputConstants.KEY_Q
+                && key != com.mojang.blaze3d.platform.InputConstants.KEY_E)) return false;
+        if (action == com.mojang.blaze3d.platform.InputConstants.PRESS) cycleSlot(key == com.mojang.blaze3d.platform.InputConstants.KEY_Q ? -1 : 1);
+        return true;
+    }
+
+    public static boolean onModeKey(int key, int action) {
+        if (!active || Minecraft.getInstance().gui.screen() != null
+                || key != com.mojang.blaze3d.platform.InputConstants.KEY_F) return false;
+        if (action == com.mojang.blaze3d.platform.InputConstants.PRESS) cycleMode();
+        return true;
+    }
+
+    private static void cycleMode() {
+        setMode(mode == Wire.STACK ? Wire.MOVE : mode + 1);
+        rebuildPreview();
+    }
+
+    private static void initializeHud() {
+        activeSlot = 0;
+        copyAir = false;
+        keepExisting = false;
+    }
+
     public static void receive(byte[] bytes) {
         try {
             DataInputStream input = Wire.reader(bytes);
@@ -84,8 +148,7 @@ public final class ClientController {
                     else {
                         starting = false;
                         setMode(incomingMode);
-                        saveAndReplaceHotbar(startingSelectedSlot);
-                        startingSelectedSlot = -1;
+                        initializeHud();
                         active = true;
                         requestSelection();
                     }
@@ -98,7 +161,6 @@ public final class ClientController {
                     String message = input.readUTF();
                     if (starting && !success) {
                         starting = false;
-                        startingSelectedSlot = -1;
                     }
                     showMessage(success, message);
                 }
@@ -209,74 +271,48 @@ public final class ClientController {
             if (!starting && client.options.keySwapOffhand.consumeClick()
                     && client.gui.screen() == null && client.player.getMainHandItem().is(ItemTags.AXES)) {
                 starting = true;
-                startingSelectedSlot = client.player.getInventory().getSelectedSlot();
                 send(Wire.START_EDIT, output -> { });
             }
             return;
         }
-        while (client.options.keySwapOffhand.consumeClick()) cycleMode();
+        while (client.options.keySwapOffhand.consumeClick()) { /* Suppress vanilla offhand swapping. */ }
         while (client.options.keyDrop.consumeClick()) { /* Suppress dropping the local mode axe. */ }
         for (var key : client.options.keyHotbarSlots) while (key.consumeClick()) { }
         while (client.options.keyAttack.consumeClick()) {
             if (client.gui.screen() == null) cancel();
         }
         while (client.options.keyUse.consumeClick()) {
-            if (client.gui.screen() == null) sendCommit();
+            if (client.gui.screen() == null) onRightClick();
         }
-        client.player.getInventory().setSelectedSlot(4);
     }
 
-    private static void cycleMode() {
-        if (mode == Wire.STACK) {
-            cancel();
-            return;
-        }
-        setMode(mode + 1);
-        saveAndReplaceTools();
+    private static void cycleSlot(int direction) {
+        activeSlot = Math.floorMod(activeSlot + direction, 3);
         rebuildPreview();
     }
 
-    private static ItemStack[] savedHotbar;
-    private static ItemStack[] savedBottomRow;
-    private static int savedSelectedSlot;
-
-    private static void saveAndReplaceHotbar(int selectedSlotOnEntry) {
-        LocalPlayer player = Minecraft.getInstance().player;
-        if (player == null || savedHotbar != null) return;
-        savedHotbar = new ItemStack[9];
-        savedBottomRow = new ItemStack[9];
-        savedSelectedSlot = selectedSlotOnEntry >= 0 ? selectedSlotOnEntry : player.getInventory().getSelectedSlot();
-        for (int i = 0; i < 9; i++) {
-            savedHotbar[i] = player.getInventory().getItem(i).copy();
-            savedBottomRow[i] = player.getInventory().getItem(i + 27).copy();
-            player.getInventory().setItem(i, ItemStack.EMPTY);
-            player.getInventory().setItem(i + 27, ItemStack.EMPTY);
+    private static void onRightClick() {
+        if (activeSlot == 1) {
+            copyAir = !copyAir;
+        } else if (activeSlot == 2) {
+            keepExisting = !keepExisting;
+        } else {
+            sendCommit();
         }
-        saveAndReplaceTools();
     }
 
-    private static void saveAndReplaceTools() {
-        LocalPlayer player = Minecraft.getInstance().player;
-        if (player == null) return;
-        ItemStack modeAxe = new ItemStack(switch (mode) {
-            case Wire.MOVE -> Items.IRON_AXE;
-            case Wire.COPY -> Items.GOLDEN_AXE;
-            default -> Items.DIAMOND_AXE;
-        });
-        String name = switch (mode) {
-            case Wire.MOVE -> "Move";
-            case Wire.COPY -> "Copy";
-            default -> "Stack";
-        };
-        ChatFormatting color = switch (mode) {
-            case Wire.MOVE -> ChatFormatting.YELLOW;
-            case Wire.COPY -> ChatFormatting.GOLD;
-            default -> ChatFormatting.AQUA;
-        };
-        modeAxe.set(DataComponents.CUSTOM_NAME, Component.literal(name).withStyle(color));
-        player.getInventory().setItem(4, modeAxe);
-        player.getInventory().setItem(31, modeAxe.copy());
-        player.getInventory().setSelectedSlot(4);
+    public static boolean onMouseButton(int button) {
+        if (!active || Minecraft.getInstance().gui.screen() != null) return false;
+        if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) cancel();
+        else if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_RIGHT) onRightClick();
+        else return false;
+        return true;
+    }
+
+    private static ItemStack namedItem(net.minecraft.world.item.Item item, String name, ChatFormatting color) {
+        ItemStack stack = new ItemStack(item);
+        stack.set(DataComponents.CUSTOM_NAME, Component.literal(name).withStyle(color));
+        return stack;
     }
 
     public static void cancel() {
@@ -285,15 +321,54 @@ public final class ClientController {
         reset();
     }
 
+    public static void disconnected() {
+        reset();
+    }
+
     public static List<PreviewRenderer.PreviewBlock> previewBlocks() {
         return previewCache;
+    }
+
+    public static List<PreviewRenderer.OutlineSegment> previewPolygonOutline() {
+        if (!active || header == null || header.kind != 1 || header.points.size() < 3
+                || previewCache.isEmpty() || previewTooLarge) return List.of();
+        int[] offset = mode == Wire.MOVE ? move : mode == Wire.COPY ? copy : new int[3];
+        if (mode == Wire.COPY && allZero(offset) && transforms.isEmpty()) return List.of();
+        List<Integer> xs = mode == Wire.STACK ? offsets(stack[0], header.maximum.x - header.minimum.x + 1) : List.of(0);
+        List<Integer> ys = mode == Wire.STACK ? offsets(stack[1], header.maximum.y - header.minimum.y + 1) : List.of(0);
+        List<Integer> zs = mode == Wire.STACK ? offsets(stack[2], header.maximum.z - header.minimum.z + 1) : List.of(0);
+        List<PreviewRenderer.OutlineSegment> result = new ArrayList<>();
+        for (int dx : xs) for (int dy : ys) for (int dz : zs) {
+            if (dx == 0 && dy == 0 && dz == 0 && allZero(offset)) continue;
+            int y0 = header.minimum.y, y1 = header.maximum.y;
+            List<Position> bottom = new ArrayList<>(header.points.size());
+            List<Position> top = new ArrayList<>(header.points.size());
+            for (Point2 point : header.points) {
+                Position low = new Position(point.x, y0, point.z);
+                Position high = new Position(point.x, y1, point.z);
+                if (mode != Wire.STACK) {
+                    low = transform(low, header, transforms);
+                    high = transform(high, header, transforms);
+                }
+                bottom.add(new Position(low.x + offset[0] + dx, Math.min(low.y, high.y) + offset[1] + dy, low.z + offset[2] + dz));
+                top.add(new Position(high.x + offset[0] + dx, Math.max(low.y, high.y) + offset[1] + dy, high.z + offset[2] + dz));
+            }
+            for (int i = 0; i < bottom.size(); i++) {
+                int next = (i + 1) % bottom.size();
+                Position a = bottom.get(i), b = bottom.get(next), c = top.get(i);
+                result.add(new PreviewRenderer.OutlineSegment(a.x, a.y - 0.5, a.z, b.x, b.y - 0.5, b.z));
+                result.add(new PreviewRenderer.OutlineSegment(a.x, a.y + 0.5, a.z, b.x, b.y + 0.5, b.z));
+                result.add(new PreviewRenderer.OutlineSegment(a.x, a.y - 0.5, a.z, c.x, c.y + 0.5, c.z));
+            }
+        }
+        return result;
     }
 
     private static List<PreviewRenderer.PreviewBlock> calculatePreviewBlocks() {
         if (!active || header == null || previewTooLarge || receivedBlocks < header.totalBlocks) return List.of();
         List<PreviewRenderer.PreviewBlock> result = new ArrayList<>();
         int[] offset = mode == Wire.MOVE ? move : mode == Wire.COPY ? copy : new int[3];
-        if (mode == Wire.COPY && allZero(offset)) return result;
+        if (mode == Wire.COPY && allZero(offset) && transforms.isEmpty()) return result;
 
         List<Integer> xs = mode == Wire.STACK ? offsets(stack[0], header.maximum.x - header.minimum.x + 1) : List.of(0);
         List<Integer> ys = mode == Wire.STACK ? offsets(stack[1], header.maximum.y - header.minimum.y + 1) : List.of(0);
@@ -389,6 +464,8 @@ public final class ClientController {
                 output.writeByte(operation.rotation ? Wire.ROTATE_CLOCKWISE : Wire.FLIP_AXIS);
                 output.writeByte(operation.axis);
             }
+            output.writeBoolean(copyAir);
+            output.writeBoolean(keepExisting);
         });
     }
 
@@ -410,10 +487,11 @@ public final class ClientController {
     }
 
     private static void reset() {
-        restoreHotbar();
         active = false;
         starting = false;
-        startingSelectedSlot = -1;
+        activeSlot = 0;
+        copyAir = false;
+        keepExisting = false;
         header = null;
         blocks.clear();
         transforms.clear();
@@ -422,19 +500,6 @@ public final class ClientController {
         receivedBlocks = 0;
         previewTooLarge = false;
         previewCache = List.of();
-    }
-
-    private static void restoreHotbar() {
-        LocalPlayer player = Minecraft.getInstance().player;
-        if (player != null && savedHotbar != null) {
-            for (int i = 0; i < 9; i++) {
-                player.getInventory().setItem(i, savedHotbar[i]);
-                player.getInventory().setItem(i + 27, savedBottomRow[i]);
-            }
-            player.getInventory().setSelectedSlot(savedSelectedSlot);
-        }
-        savedHotbar = null;
-        savedBottomRow = null;
     }
 
     private record Position(int x, int y, int z) { }
