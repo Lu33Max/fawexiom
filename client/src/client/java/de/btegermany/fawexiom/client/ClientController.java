@@ -97,18 +97,29 @@ public final class ClientController {
 
     public static String hudText() {
         if (!active) return null;
-        int[] values = mode == Wire.MOVE ? move : mode == Wire.COPY ? copy : stack;
-        return "F: Mode  Q/E: Cycle  Right-click: Submit/Toggle  Left-click: Exit  Ctrl+R: Rotate  Ctrl+F: Flip"
-                + "  |  X: " + values[0] + "  Y: " + values[1] + "  Z: " + values[2];
+        String action = switch (mode) {
+            case Wire.MOVE -> "Move";
+            case Wire.COPY -> "Copy";
+            default -> "Stack";
+        };
+        return "F: Mode  Q/E: Cycle  Scroll: Adjust  Right-click: " + action + "/Toggle  Left-click: Exit"
+                + (mode == Wire.STACK ? "" : "  Ctrl+R: Rotate  Ctrl+F: Flip");
     }
 
-    public static String selectedHudText() {
-        if (!active) return "";
-        return switch (activeSlot) {
+    public static Component selectedHudText() {
+        if (!active) return Component.empty();
+        String selected = switch (activeSlot) {
             case 1 -> "Copy Air: " + (copyAir ? "ON" : "OFF");
             case 2 -> "Keep Existing: " + (keepExisting ? "ON" : "OFF");
             default -> mode == Wire.MOVE ? "MOVE" : mode == Wire.COPY ? "COPY" : "STACK";
         };
+        int[] values = mode == Wire.MOVE ? move : mode == Wire.COPY ? copy : stack;
+        return Component.literal(selected + "  |  ")
+                .append(Component.literal("X: " + values[0]).withStyle(ChatFormatting.RED))
+                .append("  ")
+                .append(Component.literal("Y: " + values[1]).withStyle(ChatFormatting.GREEN))
+                .append("  ")
+                .append(Component.literal("Z: " + values[2]).withStyle(ChatFormatting.BLUE));
     }
 
     public static boolean onControlChord(int key, int action, int modifiers) {
@@ -428,7 +439,27 @@ public final class ClientController {
     }
 
     public static boolean onMouseButton(int button) {
-        if (!active || Minecraft.getInstance().gui.screen() != null) return false;
+        Minecraft client = Minecraft.getInstance();
+        if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_MIDDLE) {
+            if (client.player == null || client.gui.screen() != null
+                    || (!active && !client.player.getMainHandItem().is(Items.WOODEN_AXE))) return false;
+            if (client.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
+                    && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
+                BlockPos pos = hit.getBlockPos();
+                if (active) {
+                    move = new int[3]; copy = new int[3]; stack = new int[3];
+                    transforms.clear();
+                    previewTooLarge = false;
+                }
+                send(Wire.EXPAND_SELECTION, output -> {
+                    output.writeInt(pos.getX());
+                    output.writeInt(pos.getY());
+                    output.writeInt(pos.getZ());
+                });
+            }
+            return true;
+        }
+        if (!active || client.gui.screen() != null) return false;
         if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) cancel();
         else if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_RIGHT) onRightClick();
         else return false;

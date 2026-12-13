@@ -30,10 +30,11 @@ The legacy selection editor and its `/editmask` registration have been removed f
 ## Controls
 
 - Hold the WorldEdit wooden axe and press **F** to enter Move mode. For cuboid selections, targeting a block outside the region expands it first; for polygon selections, targeting a point edits the polygon first.
-- Scroll to adjust the active mode along the dominant look axis. The client reads scroll wheel events directly, so scrolling no longer depends on the selected hotbar slot.
-- Press **F** to cycle Move → Copy → Stack → exit. The server temporarily replaces the hotbar and bottom inventory row, keeps the center slot axe selected, and restores the saved items when the session ends.
-- **Right click** applies Move/Stack or places a Copy. Copy stays active so additional copies can be placed. **Left click** abandons the session.
-- **Q** rotates Move/Copy 90 degrees clockwise; **Shift+Q** flips on the dominant look axis.
+- While holding the WorldEdit wand outside edit mode, **middle click** a block to expand the cuboid selection to include it. For polygon selections it adds a point; middle clicking an existing point (latest one at that x/z) rotates the point list so it becomes last, or removes it if it already is last.
+- Scroll to adjust the active mode along the dominant look axis. The X, Y, and Z values appear above the edit hotbar in red, green, and blue respectively.
+- Press **F** to cycle Move → Copy → Stack → Move. **Q/E** select the mode action, Copy Air, or Keep Existing slot.
+- **Right click** applies the selected mode action or toggles the selected option. Copy stays active so additional copies can be placed. **Left click** abandons the session.
+- **Ctrl+R** rotates Move/Copy 90 degrees clockwise; **Ctrl+F** flips on the dominant look axis. Stack does not support these transforms.
 - `/editmask <FAWE expression>` applies a temporary mask to edits in the current session; `/editmask` clears it.
 
 ## Protocol and safety

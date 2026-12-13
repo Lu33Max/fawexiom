@@ -146,6 +146,8 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
                 stopSession(player, state);
             } else if (type == Wire.COMMIT && state != null) {
                 applyCommit(player, state, input);
+            } else if (type == Wire.EXPAND_SELECTION) {
+                expandSelection(player, BlockVector3.at(input.readInt(), input.readInt(), input.readInt()));
             } else if (type == Wire.CLIPBOARD_PREVIEW) {
                 if (input.readBoolean()) {
                     ClipboardPreview preview = new ClipboardPreview();
@@ -158,6 +160,86 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         } catch (IOException | RuntimeException exception) {
             getLogger().warning("Rejected malformed Fawexiom payload from " + player.getName() + ": " + exception.getMessage());
         }
+    }
+
+    private void expandSelection(Player player, BlockVector3 clicked) {
+        Bukkit.getScheduler().runTask(this, () -> {
+            if (!player.isOnline()) return;
+            EditSession state = sessions.get(player.getUniqueId());
+            String wand = WorldEdit.getInstance().getConfiguration().wandItem;
+            var held = player.getInventory().getItemInMainHand();
+            if (held.getType().isAir() || !BukkitAdapter.asItemType(held.getType()).id().equals(wand)) return;
+            Location target = new Location(player.getWorld(), clicked.x() + 0.5, clicked.y() + 0.5, clicked.z() + 0.5);
+            if (player.getLocation().distanceSquared(target) > MAX_EDIT_DISTANCE * MAX_EDIT_DISTANCE) return;
+
+            var actor = BukkitAdapter.adapt(player);
+            LocalSession local = getLocalSession(player);
+            World world = BukkitAdapter.adapt(player.getWorld());
+            RegionSelector selector = local.getRegionSelector(world);
+            RegionSelector result;
+            try {
+                if (selector instanceof Polygonal2DRegionSelector poly) {
+                    result = expandPolygon(poly, world, clicked, local, actor);
+                } else if (selector instanceof CuboidRegionSelector cuboid) {
+                    if (cuboid.isDefined()) {
+                        CuboidRegion region = cuboid.getIncompleteRegion();
+                        BlockVector3 min = region.getMinimumPoint().getMinimum(clicked);
+                        BlockVector3 max = region.getMaximumPoint().getMaximum(clicked);
+                        result = new CuboidRegionSelector(world, min, max);
+                    } else {
+                        cuboid.selectPrimary(clicked, com.sk89q.worldedit.extension.platform.permission.ActorSelectorLimits.forActor(actor));
+                        cuboid.explainPrimarySelection(actor, local, clicked);
+                        return;
+                    }
+                } else {
+                    sendResult(player, false, "Only cuboid and polygon selections can be expanded.");
+                    return;
+                }
+            } catch (RuntimeException exception) {
+                sendResult(player, false, "Could not expand the selection.");
+                return;
+            }
+            local.setRegionSelector(world, result);
+            result.learnChanges();
+            result.explainRegionAdjust(actor, local);
+            if (state != null) {
+                Region updated = currentSelection(local);
+                if (updated instanceof CuboidRegion || updated instanceof Polygonal2DRegion) {
+                    state.selection = updated.clone();
+                    sendSelection(player, state);
+                }
+            }
+        });
+    }
+
+    private RegionSelector expandPolygon(Polygonal2DRegionSelector selector, World world, BlockVector3 clicked,
+                                         LocalSession local, com.sk89q.worldedit.extension.platform.Actor actor) {
+        var limits = com.sk89q.worldedit.extension.platform.permission.ActorSelectorLimits.forActor(actor);
+        if (!selector.isDefined()) {
+            selector.selectSecondary(clicked, limits);
+            return selector;
+        }
+        Polygonal2DRegion region = selector.getRegion();
+        List<BlockVector2> points = new ArrayList<>(region.getPoints());
+        int index = -1;
+        for (int i = points.size() - 1; i >= 0; i--) {
+            if (points.get(i).x() == clicked.x() && points.get(i).z() == clicked.z()) { index = i; break; }
+        }
+        if (index < 0) {
+            selector.selectSecondary(clicked, limits);
+            return selector;
+        }
+        if (index == points.size() - 1) {
+            points.remove(index);
+        } else {
+            List<BlockVector2> rotated = new ArrayList<>(points.subList(index + 1, points.size()));
+            rotated.addAll(points.subList(0, index + 1));
+            points = rotated;
+        }
+        if (points.isEmpty()) {
+            return new Polygonal2DRegionSelector(world);
+        }
+        return new Polygonal2DRegionSelector(world, points, region.getMinimumY(), region.getMaximumY());
     }
 
     private void sendSelection(Player player, EditSession state) {

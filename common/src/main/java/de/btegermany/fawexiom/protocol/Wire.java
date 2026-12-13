@@ -17,6 +17,8 @@ public final class Wire {
     public static final int START_EDIT = 4;
     /** Followed by a boolean: whether the clipboard preview is enabled. */
     public static final int CLIPBOARD_PREVIEW = 5;
+    /** Followed by int x, y, z of the middle-clicked block while holding the wand. */
+    public static final int EXPAND_SELECTION = 6;
 
     public static final int SESSION_STARTED = 16;
     public static final int MODE_CHANGED = 17;

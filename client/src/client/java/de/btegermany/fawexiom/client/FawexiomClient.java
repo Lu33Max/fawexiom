@@ -14,6 +14,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.KeyMapping;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 import java.io.DataInputStream;
@@ -51,7 +52,7 @@ public final class FawexiomClient implements ClientModInitializer {
             int rowWidth = 3 * 22 + 2 * 2;
             int rowLeft = (graphics.guiWidth() - rowWidth) / 2;
             int rowTop = graphics.guiHeight() - 26;
-            String selectedText = ClientController.selectedHudText();
+            Component selectedText = ClientController.selectedHudText();
             int selectedWidth = client.font.width(selectedText);
             graphics.fill(graphics.guiWidth() / 2 - selectedWidth / 2 - 6, rowTop - 19,
                     graphics.guiWidth() / 2 + selectedWidth / 2 + 6, rowTop - 3, 0xA0000000);
