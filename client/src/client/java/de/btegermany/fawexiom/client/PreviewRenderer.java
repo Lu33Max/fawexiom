@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class PreviewRenderer {
     private static final float PREVIEW_OPACITY = 0.58f;
     private static final double PREVIEW_EDGE_PADDING = 0.001;
+    private static final float BLOCK_SCALE = (float) (1.0 + 2.0 * PREVIEW_EDGE_PADDING);
     private static final Direction[] DIRECTIONS = Direction.values();
     private static volatile OverlayOutline overlayOutline;
     private static volatile PreviewRenderData cachedRenderData;
@@ -120,23 +121,13 @@ public final class PreviewRenderer {
                                BlockAndTintGetter view, ModelBlockRenderer renderer, Vec3 camera,
                                boolean outline, float opaqueU, float opaqueV,
                                int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        double width = maxX - (double) minX + 1.0;
-        double height = maxY - (double) minY + 1.0;
-        double depth = maxZ - (double) minZ + 1.0;
-        float scale = (float) (1.0 + 2.0 * PREVIEW_EDGE_PADDING / Math.max(width, Math.max(height, depth)));
-        float centerX = (float) (((double) minX + maxX + 1.0) * 0.5 - camera.x);
-        float centerY = (float) (((double) minY + maxY + 1.0) * 0.5 - camera.y);
-        float centerZ = (float) (((double) minZ + maxZ + 1.0) * 0.5 - camera.z);
         PoseStack.Pose original = pose.copy();
         try {
-            pose.translate(centerX, centerY, centerZ);
-            pose.scale(scale, scale, scale);
-            pose.translate(-centerX, -centerY, -centerZ);
-            PoseStack.Pose scaled = pose.copy();
             QuadInstance instance = new QuadInstance();
+            PoseStack.Pose base = pose.copy();
             for (PreviewSection section : sections) {
                 SectionMesh mesh = section.mesh(view, renderer);
-                pose.set(scaled);
+                pose.set(base);
                 pose.translate((float) (section.x - camera.x), (float) (section.y - camera.y),
                         (float) (section.z - camera.z));
                 PoseStack.Pose sectionPose = pose.copy();
@@ -147,8 +138,11 @@ public final class PreviewRenderer {
                     int attributes = i * 9;
                     float x = mesh.positions[position], y = mesh.positions[position + 1], z = mesh.positions[position + 2];
                     if (x != lastX || y != lastY || z != lastZ) {
+                        // Grow each block around its own center so every face sits just outside the world's faces.
                         pose.set(sectionPose);
-                        pose.translate(x, y, z);
+                        pose.translate(x + 0.5f, y + 0.5f, z + 0.5f);
+                        pose.scale(BLOCK_SCALE, BLOCK_SCALE, BLOCK_SCALE);
+                        pose.translate(-0.5f, -0.5f, -0.5f);
                         lastX = x; lastY = y; lastZ = z;
                     }
                     for (int vertex = 0; vertex < 4; vertex++) {
@@ -379,8 +373,10 @@ public final class PreviewRenderer {
                     if ((hitbox.faces & (1 << direction.ordinal())) == 0) continue;
                     float[][] corners = CUBE_FACES[direction.ordinal()];
                     for (float[] corner : corners) {
-                        pose.pose().transformPosition(hitbox.x + corner[0], hitbox.y + corner[1],
-                                hitbox.z + corner[2], transformed);
+                        float s = BLOCK_SCALE;
+                        pose.pose().transformPosition(hitbox.x + 0.5f + (corner[0] - 0.5f) * s,
+                                hitbox.y + 0.5f + (corner[1] - 0.5f) * s,
+                                hitbox.z + 0.5f + (corner[2] - 0.5f) * s, transformed);
                         vertices.addVertex(transformed.x, transformed.y, transformed.z)
                                 .setColor(0xFF6AD6FF).setUv(u, v);
                     }

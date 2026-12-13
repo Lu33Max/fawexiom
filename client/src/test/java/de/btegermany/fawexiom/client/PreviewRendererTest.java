@@ -157,10 +157,10 @@ class PreviewRendererTest {
             assertEquals(44, outline.vertices.size()); // Two cubes without their shared face, plus the fence quad.
             assertEquals(40, outline.vertices.stream().filter(v -> v.u == 0.25f && v.v == 0.75f).count());
             assertEquals(4, outline.vertices.stream().filter(v -> v.u == 0.0f && v.v == 0.0f).count());
-            float scale = 1.0f + 0.002f / 3.0f;
-            assertEquals(15.5f + (15.0f - 15.5f) * scale,
+            float scale = 1.002f;
+            assertEquals(15.5f - 0.5f * scale,
                     outline.vertices.stream().filter(v -> v.u == 0.25f).mapToDouble(v -> v.x).min().orElseThrow(), 0.00001);
-            assertEquals(15.5f + (17.0f - 15.5f) * scale,
+            assertEquals(16.5f + 0.5f * scale,
                     outline.vertices.stream().filter(v -> v.u == 0.25f).mapToDouble(v -> v.x).max().orElseThrow(), 0.00001);
             assertEquals(0x946080A0, translucent.vertices.getFirst().color);
             assertEquals(0xFF6AD6FF, outline.vertices.getFirst().color);
@@ -217,7 +217,8 @@ class PreviewRendererTest {
             var actual = new BufferBuilder(actualBytes, PrimitiveTopology.QUADS, DefaultVertexFormat.POSITION_TEX_COLOR);
             float[][] corners = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}};
             for (float[] corner : corners) {
-                var vertex = pose.last().pose().transformPosition(3 + corner[0], 4 + corner[1], 5 + corner[2], new Vector3f());
+                var vertex = pose.last().pose().transformPosition(3.5f + (corner[0] - 0.5f) * 1.002f,
+                        4.5f + (corner[1] - 0.5f) * 1.002f, 5.5f + (corner[2] - 0.5f) * 1.002f, new Vector3f());
                 expected.addVertex(vertex.x, vertex.y, vertex.z, 0xFF6AD6FF, 0.25f, 0.75f, 0, 0, 0, 1, 0);
             }
             mesh.renderHitboxes(pose.last(), actual, 0.25f, 0.75f);
