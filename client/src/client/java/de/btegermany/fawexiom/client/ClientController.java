@@ -181,6 +181,11 @@ public final class ClientController {
                 }
                 case Wire.MODE_CHANGED -> setMode(input.readUnsignedByte());
                 case Wire.SELECTION_HEADER -> readHeader(input);
+                case Wire.SELECTION_EXPANDED -> {
+                    move = new int[3]; copy = new int[3]; stack = new int[3];
+                    transforms.clear();
+                    previewTooLarge = false;
+                }
                 case Wire.BLOCKS -> readBlocks(input);
                 case Wire.EDIT_RESULT -> {
                     previewChanged = false;
@@ -443,20 +448,16 @@ public final class ClientController {
         if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_MIDDLE) {
             if (client.player == null || client.gui.screen() != null
                     || (!active && !client.player.getMainHandItem().is(Items.WOODEN_AXE))) return false;
-            if (client.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
-                    && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
-                BlockPos pos = hit.getBlockPos();
-                if (active) {
-                    move = new int[3]; copy = new int[3]; stack = new int[3];
-                    transforms.clear();
-                    previewTooLarge = false;
-                }
-                send(Wire.EXPAND_SELECTION, output -> {
+            BlockPos pos = client.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
+                    && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK ? hit.getBlockPos() : null;
+            send(Wire.EXPAND_SELECTION_CLICK, output -> {
+                output.writeBoolean(pos != null);
+                if (pos != null) {
                     output.writeInt(pos.getX());
                     output.writeInt(pos.getY());
                     output.writeInt(pos.getZ());
-                });
-            }
+                }
+            });
             return true;
         }
         if (!active || client.gui.screen() != null) return false;
@@ -532,7 +533,7 @@ public final class ClientController {
         List<Integer> xs = mode == Wire.STACK ? offsets(stack[0], header.maximum.x - header.minimum.x + 1) : List.of(0);
         List<Integer> ys = mode == Wire.STACK ? offsets(stack[1], header.maximum.y - header.minimum.y + 1) : List.of(0);
         List<Integer> zs = mode == Wire.STACK ? offsets(stack[2], header.maximum.z - header.minimum.z + 1) : List.of(0);
-        long estimate = (long) blocks.values().stream().filter(BlockEntry::included).count() * xs.size() * ys.size() * zs.size();
+        long estimate = (long) header.totalBlocks * xs.size() * ys.size() * zs.size();
         if (estimate > Wire.MAX_SELECTION_BLOCKS) {
             previewTooLarge = true;
             return List.of();

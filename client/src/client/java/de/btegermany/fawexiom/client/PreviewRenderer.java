@@ -298,8 +298,8 @@ public final class PreviewRenderer {
                     int firstQuad = mesh.size;
                     renderer.tesselateBlock(output, block.x - x, block.y - y, block.z - z,
                             view, prepared.pos, block.state, prepared.model, prepared.seed);
-                    if (mesh.hasTransparentTexture(firstQuad)
-                            && block.state.isCollisionShapeFullBlock(view, prepared.pos)) {
+                    if (block.state.hasBlockEntity() || (mesh.hasTransparentTexture(firstQuad)
+                            && block.state.isCollisionShapeFullBlock(view, prepared.pos))) {
                         int faces = 0;
                         for (Direction direction : DIRECTIONS) {
                             BlockState neighbor = view.getBlockState(prepared.pos.relative(direction));

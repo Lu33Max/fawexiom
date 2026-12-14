@@ -19,6 +19,8 @@ public final class Wire {
     public static final int CLIPBOARD_PREVIEW = 5;
     /** Followed by int x, y, z of the middle-clicked block while holding the wand. */
     public static final int EXPAND_SELECTION = 6;
+    /** Boolean block hit, followed by int x, y, z if present. Farwand targeting is resolved by the server. */
+    public static final int EXPAND_SELECTION_CLICK = 7;
 
     public static final int SESSION_STARTED = 16;
     public static final int MODE_CHANGED = 17;
@@ -31,6 +33,8 @@ public final class Wire {
     public static final int CLIPBOARD_HEADER = 23;
     /** long id, short count, then count x (int x, int y, int z relative to the paste position, UTF block state). */
     public static final int CLIPBOARD_BLOCKS = 24;
+    /** The selection was changed by a middle click in edit mode. */
+    public static final int SELECTION_EXPANDED = 25;
 
     public static final int MOVE = 0;
     public static final int COPY = 1;

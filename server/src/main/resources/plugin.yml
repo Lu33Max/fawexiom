@@ -5,5 +5,6 @@ api-version: '26.3'
 softdepend: [FastAsyncWorldEdit]
 commands:
   editmask:
-    description: Sets the FAWE mask used by the active Fawexiom edit session.
-    usage: /editmask [mask expression]
+    description: Sets the FAWE source mask used by Fawexiom edits.
+    usage: //editmask [mask expression]
+    aliases: ['emask', '/editmask', '/emask']

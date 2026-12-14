@@ -8,8 +8,10 @@ import com.sk89q.worldedit.math.Vector3;
 import com.sk89q.worldedit.math.transform.Transform;
 import com.sk89q.worldedit.session.ClipboardHolder;
 import com.sk89q.worldedit.WorldEdit;
+import com.sk89q.worldedit.command.tool.DistanceWand;
 import com.sk89q.worldedit.bukkit.BukkitAdapter;
 import com.sk89q.worldedit.extension.input.ParserContext;
+import com.sk89q.worldedit.extension.input.InputParseException;
 import com.sk89q.worldedit.function.mask.Mask;
 import com.sk89q.worldedit.math.BlockVector2;
 import com.sk89q.worldedit.math.BlockVector3;
@@ -20,6 +22,7 @@ import com.sk89q.worldedit.regions.RegionSelector;
 import com.sk89q.worldedit.regions.selector.CuboidRegionSelector;
 import com.sk89q.worldedit.regions.selector.Polygonal2DRegionSelector;
 import com.sk89q.worldedit.world.World;
+import com.sk89q.worldedit.world.block.BaseBlock;
 import com.sk89q.worldedit.world.block.BlockTypes;
 import de.btegermany.fawexiom.protocol.Wire;
 import org.bukkit.Bukkit;
@@ -45,6 +48,7 @@ import org.bukkit.scheduler.BukkitTask;
 
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -101,6 +105,7 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         sessions.put(player.getUniqueId(), state);
         send(player, Wire.SESSION_STARTED, output -> output.writeByte(Mode.MOVE.id));
         sendSelection(player, state);
+        if (sessions.get(player.getUniqueId()) != state) return;
         state.distanceCheck = Bukkit.getScheduler().runTaskTimer(this, () -> {
             if (sessions.get(player.getUniqueId()) != state) return;
             if (!player.isOnline() || isTooFar(player, state.selection)) {
@@ -120,7 +125,9 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
     @EventHandler
     public void onCommand(PlayerCommandPreprocessEvent event) {
         EditSession state = sessions.get(event.getPlayer().getUniqueId());
-        if (state == null || event.getMessage().toLowerCase().startsWith("/editmask")) return;
+        String label = event.getMessage().split(" ", 2)[0];
+        if (state == null || label.equalsIgnoreCase("/editmask") || label.equalsIgnoreCase("/emask")
+                || label.equalsIgnoreCase("//editmask") || label.equalsIgnoreCase("//emask")) return;
         Bukkit.getScheduler().runTaskLater(this, () -> {
             if (sessions.get(event.getPlayer().getUniqueId()) == state) {
                 Region selection = currentSelection(state.localSession);
@@ -147,7 +154,11 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
             } else if (type == Wire.COMMIT && state != null) {
                 applyCommit(player, state, input);
             } else if (type == Wire.EXPAND_SELECTION) {
-                expandSelection(player, BlockVector3.at(input.readInt(), input.readInt(), input.readInt()));
+                expandSelection(player, BlockVector3.at(input.readInt(), input.readInt(), input.readInt()), false);
+            } else if (type == Wire.EXPAND_SELECTION_CLICK) {
+                BlockVector3 clicked = input.readBoolean()
+                        ? BlockVector3.at(input.readInt(), input.readInt(), input.readInt()) : null;
+                expandSelection(player, clicked, true);
             } else if (type == Wire.CLIPBOARD_PREVIEW) {
                 if (input.readBoolean()) {
                     ClipboardPreview preview = new ClipboardPreview();
@@ -162,33 +173,42 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         }
     }
 
-    private void expandSelection(Player player, BlockVector3 clicked) {
+    private void expandSelection(Player player, BlockVector3 clicked, boolean useFarwand) {
         Bukkit.getScheduler().runTask(this, () -> {
             if (!player.isOnline()) return;
             EditSession state = sessions.get(player.getUniqueId());
             String wand = WorldEdit.getInstance().getConfiguration().wandItem;
             var held = player.getInventory().getItemInMainHand();
             if (held.getType().isAir() || !BukkitAdapter.asItemType(held.getType()).id().equals(wand)) return;
-            Location target = new Location(player.getWorld(), clicked.x() + 0.5, clicked.y() + 0.5, clicked.z() + 0.5);
-            if (player.getLocation().distanceSquared(target) > MAX_EDIT_DISTANCE * MAX_EDIT_DISTANCE) return;
-
             var actor = BukkitAdapter.adapt(player);
             LocalSession local = getLocalSession(player);
+            BlockVector3 targetBlock = clicked;
+            if (useFarwand && local.getTool(actor) instanceof DistanceWand distanceWand) {
+                if (!distanceWand.canUse(actor)) {
+                    sendResult(player, false, "You cannot use the farwand.");
+                    return;
+                }
+                targetBlock = FarwandTarget.trace(distanceWand, actor, WorldEdit.getInstance().getConfiguration());
+            } else if (targetBlock != null) {
+                Location target = new Location(player.getWorld(), targetBlock.x() + 0.5, targetBlock.y() + 0.5, targetBlock.z() + 0.5);
+                if (player.getLocation().distanceSquared(target) > MAX_EDIT_DISTANCE * MAX_EDIT_DISTANCE) return;
+            }
+            if (targetBlock == null) return;
             World world = BukkitAdapter.adapt(player.getWorld());
             RegionSelector selector = local.getRegionSelector(world);
             RegionSelector result;
             try {
                 if (selector instanceof Polygonal2DRegionSelector poly) {
-                    result = expandPolygon(poly, world, clicked, local, actor);
+                    result = expandPolygon(poly, world, targetBlock, local, actor);
                 } else if (selector instanceof CuboidRegionSelector cuboid) {
                     if (cuboid.isDefined()) {
                         CuboidRegion region = cuboid.getIncompleteRegion();
-                        BlockVector3 min = region.getMinimumPoint().getMinimum(clicked);
-                        BlockVector3 max = region.getMaximumPoint().getMaximum(clicked);
+                        BlockVector3 min = region.getMinimumPoint().getMinimum(targetBlock);
+                        BlockVector3 max = region.getMaximumPoint().getMaximum(targetBlock);
                         result = new CuboidRegionSelector(world, min, max);
                     } else {
-                        cuboid.selectPrimary(clicked, com.sk89q.worldedit.extension.platform.permission.ActorSelectorLimits.forActor(actor));
-                        cuboid.explainPrimarySelection(actor, local, clicked);
+                        cuboid.selectPrimary(targetBlock, com.sk89q.worldedit.extension.platform.permission.ActorSelectorLimits.forActor(actor));
+                        cuboid.explainPrimarySelection(actor, local, targetBlock);
                         return;
                     }
                 } else {
@@ -206,6 +226,7 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
                 Region updated = currentSelection(local);
                 if (updated instanceof CuboidRegion || updated instanceof Polygonal2DRegion) {
                     state.selection = updated.clone();
+                    send(player, Wire.SELECTION_EXPANDED, output -> { });
                     sendSelection(player, state);
                 }
             }
@@ -254,6 +275,14 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
             sendResult(player, false, "Selection exceeds the 100,000 block transfer limit.");
             return;
         }
+        Mask mask;
+        try {
+            mask = parseMask(player, state.localSession, current.getWorld(), maskExpression(player));
+        } catch (InputParseException exception) {
+            sendResult(player, false, "Could not apply edit mask: " + exception.getMessage());
+            stopSession(player, state);
+            return;
+        }
 
         List<BlockVector2> points = current instanceof Polygonal2DRegion poly ? poly.getPoints() : List.of();
         long transferId = ++nextTransferId;
@@ -279,7 +308,7 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         for (BlockVector3 position : current) {
             BlockVector3 stable = BlockVector3.at(position.x(), position.y(), position.z());
             String blockState = current.getWorld().getBlock(stable).getAsString();
-            boolean included = state.mask == null || state.mask.test(stable);
+            boolean included = mask == null || mask.test(stable);
             chunk.add(new BlockRecord(stable, blockState, included));
             if (chunk.size() == Wire.BLOCKS_PER_PACKET) {
                 sendBlockChunk(player, transferId, chunk);
@@ -287,7 +316,7 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
             }
         }
         if (!chunk.isEmpty()) sendBlockChunk(player, transferId, chunk);
-        sendMask(player, state.maskExpression);
+        sendMask(player, maskExpression(player));
     }
 
     private void pollClipboards() {
@@ -427,6 +456,7 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
 
         try {
             Region source = selection.clone();
+            Mask mask = parseMask(player, state.localSession, source.getWorld(), maskExpression(player));
             BlockVector3 offset = switch (mode) {
                 case MOVE -> BlockVector3.at(move[0], move[1], move[2]);
                 case COPY -> BlockVector3.at(copy[0], copy[1], copy[2]);
@@ -442,28 +472,28 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
             try (editSession) {
                 if (mode == Mode.MOVE) {
                     if (!transforms.isEmpty() || !offset.equals(BlockVector3.ZERO)) {
-                        Map<BlockVector3, BlockData> sourceBlocks = captureBlocks(source, state.mask);
-                        clearSource(editSession, source, state.mask);
+                        Map<BlockVector3, BaseBlock> sourceBlocks = captureBlocks(source, mask);
+                        clearSource(editSession, source, mask, sourceBlocks.keySet());
                         java.util.Set<BlockVector3> clearedSources = sourceBlocks.keySet();
-                        for (Map.Entry<BlockVector3, BlockData> block : sourceBlocks.entrySet()) {
+                        for (Map.Entry<BlockVector3, BaseBlock> block : sourceBlocks.entrySet()) {
                             BlockVector3 target = (transforms.isEmpty() ? block.getKey()
                                     : transformPosition(block.getKey(), source, transforms)).add(offset);
-                            BlockData transformed = transforms.isEmpty() ? block.getValue()
-                                    : transformBlockData(block.getValue(), transforms);
+                            BaseBlock transformed = transforms.isEmpty() ? block.getValue()
+                                    : transformBlock(block.getValue(), transforms);
                             placeBlock(editSession, target, transformed, copyAir, keepExisting, clearedSources);
                         }
                     }
                 } else if (mode == Mode.COPY) {
-                    for (Map.Entry<BlockVector3, BlockData> block : captureBlocks(source, state.mask).entrySet()) {
+                    for (Map.Entry<BlockVector3, BaseBlock> block : captureBlocks(source, mask).entrySet()) {
                         BlockVector3 target = (transforms.isEmpty() ? block.getKey()
                                 : transformPosition(block.getKey(), source, transforms)).add(offset);
-                        BlockData transformed = transforms.isEmpty() ? block.getValue()
-                                : transformBlockData(block.getValue(), transforms);
+                        BaseBlock transformed = transforms.isEmpty() ? block.getValue()
+                                : transformBlock(block.getValue(), transforms);
                         placeBlock(editSession, target, transformed, copyAir, keepExisting, java.util.Set.of());
                     }
                 } else {
                     BlockVector3 dimensions = source.getDimensions();
-                    Map<BlockVector3, BlockData> sourceBlocks = captureBlocks(source, state.mask);
+                    Map<BlockVector3, BaseBlock> sourceBlocks = captureBlocks(source, mask);
                     List<Integer> xOffsets = stackOffsets(stack[0], dimensions.x());
                     List<Integer> yOffsets = stackOffsets(stack[1], dimensions.y());
                     List<Integer> zOffsets = stackOffsets(stack[2], dimensions.z());
@@ -474,7 +504,7 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
                     }
                     for (int x : xOffsets) for (int y : yOffsets) for (int z : zOffsets) {
                         if (x == 0 && y == 0 && z == 0) continue;
-                        for (Map.Entry<BlockVector3, BlockData> block : sourceBlocks.entrySet()) {
+                        for (Map.Entry<BlockVector3, BaseBlock> block : sourceBlocks.entrySet()) {
                             BlockVector3 target = block.getKey().add(x, y, z);
                             placeBlock(editSession, target, block.getValue(), copyAir, keepExisting, java.util.Set.of());
                         }
@@ -503,33 +533,31 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         }
     }
 
-    private void clearSource(com.sk89q.worldedit.EditSession editSession, Region source, Mask mask) throws Exception {
+    private void clearSource(com.sk89q.worldedit.EditSession editSession, Region source, Mask mask,
+                             java.util.Set<BlockVector3> included) throws Exception {
         if (mask == null) {
             editSession.setBlocks(source, BlockTypes.AIR.getDefaultState());
         } else {
-            for (BlockVector3 position : source) {
-                BlockVector3 stable = BlockVector3.at(position.x(), position.y(), position.z());
-                if (mask.test(stable)) editSession.setBlock(stable, BlockTypes.AIR.getDefaultState());
-            }
+            for (BlockVector3 position : included) editSession.setBlock(position, BlockTypes.AIR.getDefaultState());
         }
     }
 
-    private Map<BlockVector3, BlockData> captureBlocks(Region region, Mask mask) {
-        Map<BlockVector3, BlockData> result = new HashMap<>();
+    static Map<BlockVector3, BaseBlock> captureBlocks(Region region, Mask mask) {
+        Map<BlockVector3, BaseBlock> result = new HashMap<>();
         for (BlockVector3 position : region) {
             BlockVector3 stable = BlockVector3.at(position.x(), position.y(), position.z());
             if (mask != null && !mask.test(stable)) continue;
-            result.put(stable, BukkitAdapter.adapt(region.getWorld().getBlock(stable)));
+            result.put(stable, region.getWorld().getFullBlock(stable));
         }
         return result;
     }
 
-    private void placeBlock(com.sk89q.worldedit.EditSession editSession, BlockVector3 target, BlockData data,
+    private void placeBlock(com.sk89q.worldedit.EditSession editSession, BlockVector3 target, BaseBlock data,
                             boolean copyAir, boolean keepExisting, java.util.Set<BlockVector3> clearedSources) throws Exception {
-        if (!copyAir && data.getMaterial().isAir()) return;
+        if (!copyAir && data.getBlockType().getMaterial().isAir()) return;
         if (keepExisting && !clearedSources.contains(target)
                 && !editSession.getBlock(target).getBlockType().getMaterial().isAir()) return;
-        editSession.setBlock(target, BukkitAdapter.adapt(data));
+        editSession.setBlock(target, data);
     }
 
     private BlockVector3 transformPosition(BlockVector3 original, Region region, List<TransformOp> operations) {
@@ -550,6 +578,12 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
             }
         }
         return BlockVector3.at(x, y, z);
+    }
+
+    private BaseBlock transformBlock(BaseBlock original, List<TransformOp> operations) {
+        BlockData data = transformBlockData(BukkitAdapter.adapt(original.toImmutableState()), operations);
+        var state = BukkitAdapter.adapt(data);
+        return original.getNbtReference() != null ? state.toBaseBlock(original.getNbtReference()) : state.toBaseBlock();
     }
 
     private BlockData transformBlockData(BlockData original, List<TransformOp> operations) {
@@ -662,38 +696,88 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!(sender instanceof Player player)) { sender.sendMessage("Players only."); return true; }
         EditSession state = sessions.get(player.getUniqueId());
-        if (state == null) { player.sendMessage("§cEnter Fawexiom edit mode first."); return true; }
-        Region selection = currentSelection(state.localSession);
-        if (selection == null) { player.sendMessage("§cA selection is required."); return true; }
         if (args.length == 0) {
-            state.mask = null;
-            state.maskExpression = null;
-            state.acceptedCopies.clear();
-            sendMask(player, null);
-            sendSelection(player, state);
+            try {
+                saveMask(player, null);
+            } catch (IOException exception) {
+                player.sendMessage("§cCould not save edit mask: " + exception.getMessage());
+                return true;
+            }
+            if (state != null) {
+                state.acceptedCopies.clear();
+                sendSelection(player, state);
+            }
             player.sendMessage("§aEdit mask cleared.");
             return true;
         }
         String expression = String.join(" ", args);
         try {
-            ParserContext context = new ParserContext();
-            context.setActor(BukkitAdapter.adapt(player));
-            context.setWorld(selection.getWorld());
-            state.mask = WorldEdit.getInstance().getMaskFactory().parseFromInput(expression, context);
-            state.maskExpression = expression;
-            state.acceptedCopies.clear();
-            sendMask(player, expression);
-            sendSelection(player, state);
+            LocalSession local = state == null ? getLocalSession(player) : state.localSession;
+            parseMask(player, local, BukkitAdapter.adapt(player.getWorld()), expression);
+            saveMask(player, expression);
+            if (state != null) {
+                state.acceptedCopies.clear();
+                sendSelection(player, state);
+            }
             player.sendMessage("§aEdit mask set: §f" + expression);
-        } catch (Exception exception) {
+        } catch (InputParseException exception) {
             player.sendMessage("§cInvalid mask: " + exception.getMessage());
+        } catch (IOException exception) {
+            player.sendMessage("§cCould not save edit mask: " + exception.getMessage());
         }
         return true;
     }
 
+    private String maskExpression(Player player) {
+        return getConfig().getString("edit-masks." + player.getUniqueId());
+    }
+
+    private void saveMask(Player player, String expression) throws IOException {
+        String path = "edit-masks." + player.getUniqueId();
+        String previous = getConfig().getString(path);
+        getConfig().set(path, expression);
+        try {
+            Files.createDirectories(getDataFolder().toPath());
+            getConfig().save(new java.io.File(getDataFolder(), "config.yml"));
+        } catch (IOException exception) {
+            getConfig().set(path, previous);
+            throw exception;
+        }
+    }
+
+    private Mask parseMask(Player player, LocalSession local, World world, String expression) throws InputParseException {
+        if (expression == null) return null;
+        return WorldEdit.getInstance().getMaskFactory().parseFromInput(expression, maskParserContext(player, local, world));
+    }
+
+    private ParserContext maskParserContext(Player player, LocalSession local, World world) {
+        ParserContext context = new ParserContext();
+        context.setActor(BukkitAdapter.adapt(player));
+        context.setSession(local);
+        context.setWorld(world);
+        return context;
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        return List.of();
+        if (!(sender instanceof Player player) || args.length == 0) return List.of();
+        LocalSession local = getLocalSession(player);
+        return maskSuggestions(args, maskParserContext(player, local, BukkitAdapter.adapt(player.getWorld())));
+    }
+
+    static List<String> maskSuggestions(String[] args, ParserContext context) {
+        String argument = args[args.length - 1];
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < argument.length(); i++) {
+            char character = argument.charAt(i);
+            if (character == '[') depth++;
+            else if (character == ']') depth = Math.max(0, depth - 1);
+            else if (depth == 0 && (character == ',' || character == '&' || character == '!')) start = i + 1;
+        }
+        String prefix = argument.substring(0, start);
+        return WorldEdit.getInstance().getMaskFactory().getSuggestions(argument.substring(start), context)
+                .stream().map(suggestion -> prefix + suggestion).toList();
     }
 
     private enum Mode {
@@ -714,8 +798,6 @@ public final class FawexiomPlugin extends JavaPlugin implements Listener, Comman
         private final LocalSession localSession;
         private Region selection;
         private final java.util.Set<BlockVector3> acceptedCopies = new java.util.HashSet<>();
-        private Mask mask;
-        private String maskExpression;
         private BukkitTask distanceCheck;
 
         private EditSession(LocalSession localSession, Region selection) {

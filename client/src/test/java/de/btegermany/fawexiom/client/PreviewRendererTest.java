@@ -26,6 +26,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3f;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -39,11 +40,17 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 
 class PreviewRendererTest {
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
+
     @Test
     void sharesTessellationAcrossPassesAndFramesUntilInvalidated() {
         var section = new PreviewRenderer.PreviewSection(new PreviewRenderer.SectionKey(-2, 1, 0));
         section.blocks.add(new PreviewRenderer.PreparedBlock(
-                new PreviewRenderer.PreviewBlock(-17, 18, 3, null), null, null, 0));
+                new PreviewRenderer.PreviewBlock(-17, 18, 3, Blocks.STONE.defaultBlockState()), null, null, 0));
         var renderer = new CountingRenderer();
         var translucent = new RecordingVertices();
         var outline = new RecordingVertices();
@@ -84,7 +91,7 @@ class PreviewRendererTest {
         var section = new PreviewRenderer.PreviewSection(new PreviewRenderer.SectionKey(0, 0, 0));
         for (int i = 0; i < 40; i++) {
             section.blocks.add(new PreviewRenderer.PreparedBlock(
-                    new PreviewRenderer.PreviewBlock(i % 16, i / 16, 0, null), null, null, 0));
+                    new PreviewRenderer.PreviewBlock(i % 16, i / 16, 0, Blocks.STONE.defaultBlockState()), null, null, 0));
         }
         var renderer = new CountingRenderer();
         var outline = new RecordingVertices();
@@ -104,7 +111,7 @@ class PreviewRendererTest {
     void cameraMovementReusesGeometryWithoutChangingWorldPosition() {
         var section = new PreviewRenderer.PreviewSection(new PreviewRenderer.SectionKey(-2, 1, 0));
         section.blocks.add(new PreviewRenderer.PreparedBlock(
-                new PreviewRenderer.PreviewBlock(-17, 18, 3, null), null, null, 0));
+                new PreviewRenderer.PreviewBlock(-17, 18, 3, Blocks.STONE.defaultBlockState()), null, null, 0));
         var renderer = new CountingRenderer();
         var first = new RecordingVertices();
         var moved = new RecordingVertices();
@@ -174,6 +181,55 @@ class PreviewRendererTest {
                 assertEquals(outline.vertices.get(i).z - 2, moved.vertices.get(i).z, 0.00001f);
             }
         }
+    }
+
+    @Test
+    void blockEntitiesUseFullBlockOutlinesEvenWithoutModelQuads() {
+        var chest = Blocks.CHEST.defaultBlockState();
+        var sign = Blocks.OAK_SIGN.defaultBlockState();
+        var states = Map.of(new BlockPos(15, 2, 3), chest,
+                new BlockPos(16, 2, 3), chest, new BlockPos(18, 2, 3), sign);
+        var view = new MovingBlockRenderState() {
+            @Override public BlockState getBlockState(BlockPos pos) {
+                return states.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            }
+        };
+        var first = new PreviewRenderer.PreviewSection(new PreviewRenderer.SectionKey(0, 0, 0));
+        var second = new PreviewRenderer.PreviewSection(new PreviewRenderer.SectionKey(1, 0, 0));
+        first.blocks.add(new PreviewRenderer.PreparedBlock(
+                new PreviewRenderer.PreviewBlock(15, 2, 3, chest), new BlockPos(15, 2, 3), null, 0));
+        second.blocks.add(new PreviewRenderer.PreparedBlock(
+                new PreviewRenderer.PreviewBlock(16, 2, 3, chest), new BlockPos(16, 2, 3), null, 0));
+        second.blocks.add(new PreviewRenderer.PreparedBlock(
+                new PreviewRenderer.PreviewBlock(18, 2, 3, sign), new BlockPos(18, 2, 3), null, 0));
+        var renderer = new CountingRenderer();
+        renderer.skipOutput = true;
+        var sections = List.of(first, second);
+        var translucent = new RecordingVertices();
+        var outline = new RecordingVertices();
+        PreviewRenderer.renderSections(new PoseStack().last(), translucent, sections, view, renderer,
+                Vec3.ZERO, false, 0.25f, 0.75f, 15, 2, 3, 18, 2, 3);
+        PreviewRenderer.renderSections(new PoseStack().last(), outline, sections, view, renderer,
+                Vec3.ZERO, true, 0.25f, 0.75f, 15, 2, 3, 18, 2, 3);
+
+        assertEquals(3, renderer.calls);
+        assertEquals(0, translucent.vertices.size());
+        assertEquals(64, outline.vertices.size());
+        assertEquals(14.999, outline.vertices.stream().mapToDouble(v -> v.x).min().orElseThrow(), 0.0001);
+        assertEquals(19.001, outline.vertices.stream().mapToDouble(v -> v.x).max().orElseThrow(), 0.0001);
+        assertEquals(64, outline.vertices.stream()
+                .filter(v -> v.color == 0xFF6AD6FF && v.u == 0.25f && v.v == 0.75f).count());
+
+        second.invalidate();
+        renderer.skipOutput = false;
+        var withModels = new RecordingVertices();
+        var modelOutline = new RecordingVertices();
+        PreviewRenderer.renderSections(new PoseStack().last(), withModels, List.of(second), view, renderer,
+                Vec3.ZERO, false, 0.25f, 0.75f, 16, 2, 3, 18, 2, 3);
+        PreviewRenderer.renderSections(new PoseStack().last(), modelOutline, List.of(second), view, renderer,
+                Vec3.ZERO, true, 0.25f, 0.75f, 16, 2, 3, 18, 2, 3);
+        assertEquals(8, withModels.vertices.size());
+        assertEquals(44, modelOutline.vertices.size());
     }
 
     @Test
@@ -356,7 +412,7 @@ class PreviewRendererTest {
 
         var changed = section(key);
         changed.blocks.add(new PreviewRenderer.PreparedBlock(
-                new PreviewRenderer.PreviewBlock(1, 0, 0, null), null, null, 0));
+                new PreviewRenderer.PreviewBlock(1, 0, 0, Blocks.STONE.defaultBlockState()), null, null, 0));
         sections.put(key, changed);
         PreviewRenderer.reuseUnchangedSections(index, Map.of(), sections, Map.of());
         assertNotSame(old, sections.get(key));
@@ -365,7 +421,8 @@ class PreviewRendererTest {
     private static PreviewRenderer.PreviewSection section(PreviewRenderer.SectionKey key) {
         var section = new PreviewRenderer.PreviewSection(key);
         section.blocks.add(new PreviewRenderer.PreparedBlock(
-                new PreviewRenderer.PreviewBlock(key.x() * 16, key.y() * 16, key.z() * 16, null), null, null, 0));
+                new PreviewRenderer.PreviewBlock(key.x() * 16, key.y() * 16, key.z() * 16,
+                        Blocks.STONE.defaultBlockState()), null, null, 0));
         return section;
     }
 
@@ -379,6 +436,7 @@ class PreviewRendererTest {
         private int calls;
         private Runnable duringTessellation;
         private final BakedQuad quad;
+        private boolean skipOutput;
 
         private CountingRenderer() {
             this(null);
@@ -402,7 +460,7 @@ class PreviewRendererTest {
             }
             calls++;
             if (duringTessellation != null) duringTessellation.run();
-            output.put(x, y, z, quad, instance);
+            if (!skipOutput) output.put(x, y, z, quad, instance);
         }
     }
 
