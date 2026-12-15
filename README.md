@@ -29,8 +29,9 @@ The legacy selection editor and its `/editmask` registration have been removed f
 
 ## Controls
 
-- Hold the WorldEdit wooden axe and press **F** to enter Move mode. For cuboid selections, targeting a block outside the region expands it first; for polygon selections, targeting a point edits the polygon first.
+- Hold the WorldEdit wooden axe and press **F** to enter Move mode. Outside edit mode, the offhand swap key works normally when the wooden axe is not held. For cuboid selections, targeting a block outside the region expands it first; for polygon selections, targeting a point edits the polygon first.
 - While holding the WorldEdit wand or in edit mode, **middle click** a block to expand the cuboid selection to include it. For polygon selections it adds a point; middle clicking an existing point (latest one at that x/z) rotates the point list so it becomes last, or removes it if it already is last. Targeting uses normal interaction reach, or the farwand's reach when `/farwand` is bound to the wand. Edit mode still ends if the selection center is over 256 blocks away.
+- When Axiom's builder tool slot is selected, Fawexiom leaves middle click alone and does not start edit mode from the underlying wand. If an installed Axiom version cannot be checked, Fawexiom yields these inputs to avoid interfering with Axiom.
 - Scroll to adjust the active mode along the dominant look axis. The X, Y, and Z values appear above the edit hotbar in red, green, and blue respectively.
 - Press **F** to cycle Move → Copy → Stack → Move. **Q/E** select the mode action, Copy Air, or Keep Existing slot.
 - **Right click** applies the selected mode action or toggles the selected option. Copy stays active so additional copies can be placed. **Left click** abandons the session.

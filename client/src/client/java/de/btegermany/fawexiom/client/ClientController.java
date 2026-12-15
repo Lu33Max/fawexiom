@@ -10,7 +10,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.Direction;
-import net.minecraft.tags.ItemTags;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.core.component.DataComponents;
@@ -411,8 +411,9 @@ public final class ClientController {
         if (client.player == null) return;
         updateClipboardPreview(client);
         if (!active) {
-            if (!starting && client.options.keySwapOffhand.consumeClick()
-                    && client.gui.screen() == null && client.player.getMainHandItem().is(ItemTags.AXES)) {
+            if (ClientPlayNetworking.canSend(WirePayload.TYPE)
+                    && consumeStartEditClick(client.options.keySwapOffhand, client.player.getMainHandItem().getItem(),
+                            client.gui.screen() != null, starting, AxiomCompat.isToolSlotActive())) {
                 starting = true;
                 send(Wire.START_EDIT, output -> { });
             }
@@ -427,6 +428,11 @@ public final class ClientController {
         while (client.options.keyUse.consumeClick()) {
             if (client.gui.screen() == null) onRightClick();
         }
+    }
+
+    static boolean consumeStartEditClick(KeyMapping key, Item held, boolean screenOpen, boolean starting,
+                                         boolean axiomToolSlot) {
+        return !starting && !screenOpen && !axiomToolSlot && held == Items.WOODEN_AXE && key.consumeClick();
     }
 
     private static void cycleSlot(int direction) {
@@ -447,7 +453,8 @@ public final class ClientController {
         Minecraft client = Minecraft.getInstance();
         if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_MIDDLE) {
             if (client.player == null || client.gui.screen() != null
-                    || (!active && !client.player.getMainHandItem().is(Items.WOODEN_AXE))) return false;
+                    || !shouldExpandSelection(active, client.player.getMainHandItem().getItem(),
+                            AxiomCompat.isToolSlotActive())) return false;
             BlockPos pos = client.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
                     && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK ? hit.getBlockPos() : null;
             send(Wire.EXPAND_SELECTION_CLICK, output -> {
@@ -465,6 +472,10 @@ public final class ClientController {
         else if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_RIGHT) onRightClick();
         else return false;
         return true;
+    }
+
+    static boolean shouldExpandSelection(boolean active, Item held, boolean axiomToolSlot) {
+        return !axiomToolSlot && (active || held == Items.WOODEN_AXE);
     }
 
     private static ItemStack namedItem(net.minecraft.world.item.Item item, String name, ChatFormatting color) {
